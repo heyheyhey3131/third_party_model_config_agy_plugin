@@ -28,7 +28,7 @@ description: 管理 Antigravity 第三方模型补丁（modelPatch）：检查�
 
 | 部分 | asar 内路径 | 插件资产 |
 | --- | --- | --- |
-| 运行时（45 文件） | 不进 asar，运行时从插件加载 | `assets/modelPatch/**` |
+| 运行时（59 文件） | 不进 asar，运行时从插件加载 | `assets/modelPatch/**` |
 | 转发入口 | `dist/modelPatch/desktop.js`、`dist/modelPatch/proxy.js` | 由 apply 生成的 forwarder |
 | 主进程编辑 | `dist/main.js` 插入 desktop 安装 | `assets/patches.json` |
 | LS 编辑 | `dist/languageServer.js` 启动代理 + 改写端点 flag | `assets/patches.json` |
@@ -111,6 +111,16 @@ copy "…\resources\app.asar.model-patch-<version>.bak" "…\resources\app.asar"
   `maxOutputTokens` / `supportsVision` 可按需改。
 - 排障：代理日志看 Electron main.log 的 `[Model Patch]` / `[Proxy]` 行；
   诊断接口在插件 `assets/modelPatch/diagnostics.js`（进程内、不落盘）。
+  桌面运行时还会记录 `Renderer gone` / `Child process gone` / `Renderer unresponsive`，
+  用于区分渲染进程崩溃、GPU 崩溃与主线程卡死。
+- 切换模型后整个 Hub 黑屏卡死（标题栏仍可点）：这是渲染器主世界抛
+  `NotFoundError: removeChild ... not a child of this node` 后 React 整树卸载，
+  不是进程崩溃。历史根因有二：图标注入器往 React 行里插 `<img>`（已改为纯 CSS），
+  以及滑条 `removeChild`/改写 React 的档位 span（2026-12-04 已改为隐藏原生 span +
+  自有 span）。若复发，先确认 `assets/preload-inject.js` 内联滑条与
+  `antigravity-codex-effort-slider/assets/sliderPatch/lib/client.js` 一致
+  （`tools/sync-model-patch-embed.cjs`），再抓渲染器 console 的 removeChild 堆栈。
+- 模型图标：第三方模型**跟随实际提供商**——先按 `apiUrl` 主机（如 `api.deepseek.com` / `token-plan.maas.qianwenaiapi.com` / `api.stepfun.com`），再按 `provider`，最后才回退模型名；因此 Qwen 托管的 `deepseek-*` 显示千问图标。无法识别时用中性默认图标，无需配置。代理写入 `iconDetails` 走原生渲染；原生未透传时由桌面运行时用 `insertCSS` 注入纯样式表补位（只给已有图标位着色、触发器用 `::before`，不增删移动 DOM 节点、不注册 observer/定时器，因此不影响 React 协调与滑条）。图标缺失时先重启 Antigravity，再检查 `assets/modelPatch/icons/` 与 `assets/modelPatch/modelIcons.js`；自检：`node scripts/test-model-icons.mjs`。
 - 思考档位：DeepSeek V4/Flash、StepFun Step 5/3.7/3.5/router 已被识别为思考
   模型（`supportsThinking`）。档位按模型原生划分：DeepSeek
   `default/none/low/high/max`，StepFun `default/low/medium/high`，可用模型配置

@@ -22,7 +22,7 @@ language_server.exe
 
 | 部分 | 位置 | 说明 |
 | --- | --- | --- |
-| 运行时 | 本插件 `assets/modelPatch/**`（45 个文件） | 本地代理、OpenAI/Anthropic/Google/Ollama 翻译器、`thoughtSignature` 回放、多账号故障转移、自定义模型管理与加密存储 |
+| 运行时 | 本插件 `assets/modelPatch/**`（59 个文件） | 本地代理、OpenAI/Anthropic/Google/Ollama 翻译器、`thoughtSignature` 回放、多账号故障转移、自定义模型管理与加密存储、模型选择器品牌图标 |
 | 依赖 | 宿主 `app.asar/node_modules/electron-log` | 由 asar 内转发入口把 `require("electron-log")` 指回宿主已加载的那一份；插件不再自带副本（第二份会抢 `_ELECTRON_LOG_` IPC 并让主进程崩溃） |
 | 转发入口 | `dist/modelPatch/desktop.js`、`dist/modelPatch/proxy.js` | asar 内只有几十行的 generated forwarder，运行时从本插件目录 `require` 真实实现 |
 | 主进程编辑 | `dist/main.js` | 安装 desktop 运行时（拦截 `GetAvailableModels` / `SetCloudCodeURL`） |
@@ -91,12 +91,13 @@ third-party-model-patch/
 │   ├── logo.svg
 │   ├── patches.json             # 锚点编辑定义（main.js / languageServer.js / preload.js）
 │   ├── preload-inject.js        # 追加到 preload.js 的 UI 注入 blob
-│   └── modelPatch/**            # 45 个补丁运行时文件（真实实现，随插件走）
+│   └── modelPatch/**            # 59 个补丁运行时文件（真实实现，随插件走）
 ├── scripts/
 │   ├── apply-model-patch.mjs    # 纯 Node 重打补丁器（无第三方依赖）
 │   ├── rebuild-assets.mjs       # 维护：从 clean/patched asar 重新生成 assets
 │   ├── test-forwarder.mjs       # 自检：forwarder 语法 + 真实 require 链路
 │   ├── test-thinking.mjs        # 自检：思考能力识别 + 档位映射 + reasoning_effort
+│   ├── test-model-icons.mjs     # 自检：品牌图标识别 + 目录元数据/CSS 装饰
 │   ├── cleanup-effort-variants.mjs # 清理旧版按档位复制的重复模型条目
 │   ├── patch-guardian.cjs       # 常驻守护：更新后自动重打两个补丁（开机自启）
 │   ├── activate-patch.ps1
@@ -110,7 +111,27 @@ third-party-model-patch/
 ```bat
 node scripts\test-forwarder.mjs
 node scripts\test-thinking.mjs
+node scripts\test-model-icons.mjs
 ```
+
+## 模型图标
+
+第三方模型在原生模型选择器里会自动显示品牌图标，尺寸、留白与内置模型一致
+（14px、`object-contain`、左右主题通用）。图标**跟随实际提供商**：先按 `apiUrl`
+的 API 主机识别（如 `api.deepseek.com`、`token-plan.maas.qianwenaiapi.com`、
+`api.stepfun.com`），再按 `provider`，最后才回退到模型名。因此 Qwen 托管的
+`deepseek-v4.1-flash-1017` 显示千问图标，只有官方 DeepSeek 端点的模型才显示
+DeepSeek 图标。覆盖 DeepSeek、Qwen、StepFun、Claude、OpenAI、Gemini、Kimi、
+GLM、MiniMax、Llama、Mistral、Ollama；无法识别时使用中性默认图标，不需要额外配置。
+
+代理把 `iconDetails` 写入注入的模型目录，优先走原生渲染。由于模型选择器实际渲染在
+Hub 的 `WebContentsView`（而非顶层窗口），桌面运行时通过 `web-contents-created`
+定位真实 Hub 文档并用 `insertCSS` 注入一张纯样式表：行内预留的图标位直接着色，
+触发器用 `::before` 伪元素补一个 14px 图标，已有原生图标则跳过。样式表不新增、删除
+或移动任何 DOM 节点，也不注册 `MutationObserver` / 定时器，因此不会干扰 React 对
+选择器的协调，更不会影响思考强度滑条——早期版本往 React 管理的节点里插入 `<img>`
+并定期重扫，切换模型或菜单重渲染时会破坏 React 协调，可能表现为模型选择器黑屏/卡死。
+图标素材位于 `assets/modelPatch/icons/`，自检：`node scripts/test-model-icons.mjs`。
 
 ## 思考强度（thinking level）
 
@@ -120,10 +141,14 @@ DeepSeek V4/Flash 与 StepFun Step 5 / 3.7 / 3.5 / router 都是推理模型，�
 
 - `proxy/modelUtils.js` 把这些家族识别为思考模型，目录向原生 IDE 声明
   `supportsThinking: true`（也可用模型配置里的 `supportsThinking` 显式覆盖）。
-- **档位按模型原生划分**：DeepSeek 用 `default / none / low / high / max`，
-  StepFun 用 `default / low / medium / high`，其他 OpenAI 兼容推理模型默认
-  `default / low / medium / high`。其中 `default` 表示「不发送任何思考参数」，
-  `none` 表示关闭思考。具体集合可用模型配置的 `reasoningLevels` 数组覆盖。
+- **档位按模型原生划分**：DeepSeek 用 `default / none / low / high / max`；
+  Step 5 正式版用 `default / low / medium / high / xhigh / max`，Step 5 Preview
+  和 Step 3.7 Flash 用 `default / low / medium / high`，Step 3.5 Flash 用
+  `default / low / high`；Qwen4-Max 用 `default / none / low / high / xhigh`，
+  Qwen3.8 Max/Flash 用 `default / none / low / medium / xhigh`；其他 OpenAI
+  兼容推理模型默认 `default / low / medium / high`。其中 `default` 表示
+  「不发送任何思考参数」，`none` 表示关闭思考。具体集合可用模型配置的
+  `reasoningLevels` 数组覆盖。
 - `proxy/requestOptions.js` 把档位翻译成请求参数：DeepSeek 额外发送
   `thinking: {type: enabled}` 并在思考模式下移除 `temperature` /
   `presence_penalty` / `frequency_penalty`；`none` 翻译为
@@ -167,6 +192,13 @@ DeepSeek V4/Flash 与 StepFun Step 5 / 3.7 / 3.5 / router 都是推理模型，�
 （模型补丁写入 forwarder + 锚点编辑，滑条内联 preload payload）。Antigravity 官方
 更新会**整体替换 app.asar**，于是-archive 内的钩子被清掉；而真正的运行时在插件目录
 里，不受影响。所以更新后只需把钩子重新写回，无需改任何插件代码。
+
+**滑条内联副本必须同步：** `assets/preload-inject.js` 内联了一份
+`antigravity-codex-effort-slider` 的 `lib/client.js`。2026-12-04 的「切换模型后整个
+Hub 黑屏卡死」修复（滑条不再 `removeChild` / 改写 React 渲染的档位 span，改为隐藏原生
+span + 自有 span 承载文字）就在那份代码里。改完滑条后先跑
+`node ..\antigravity-codex-effort-slider\assets\sliderPatch\tools\sync-model-patch-embed.cjs`
+再重打两个补丁，否则模型补丁会把旧滑条代码覆盖回来、黑屏复发。
 
 **自动修复：** `scripts/patch-guardian.cjs` 是一个常驻守护进程（开机经 HKCU Run
 自启，无需管理员），监视 `app.asar` 的修改时间。一旦发现它被替换且补丁标记缺失：

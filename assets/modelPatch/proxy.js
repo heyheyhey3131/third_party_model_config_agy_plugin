@@ -87,6 +87,7 @@ const modelUtils_1 = require("./proxy/modelUtils");
 const cloudCodeRouting_1 = require("./proxy/cloudCodeRouting");
 const modelCatalog_1 = require("./proxy/modelCatalog");
 const modelIdentity_1 = require("./modelIdentity");
+const modelIcons_1 = require("./modelIcons");
 // Custom request transport and model storage
 const customRequest_1 = require("./proxy/customRequest");
 const modelStore_1 = require("./modelStore");
@@ -189,6 +190,7 @@ function customCloudCodeCatalog(upstream = {}) {
                 model: identity.placeholderId,
                 apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
                 modelProvider: 'MODEL_PROVIDER_GOOGLE',
+                ...(0, modelIcons_1.iconDetails)(model),
                 // IDE 2.5.5 otherwise summarizes custom chats with its built-in M50.
                 // Use its per-model checkpoint configuration so the selected custom
                 // model receives the native summary request and its effort override.
@@ -203,6 +205,7 @@ function customCloudCodeCatalog(upstream = {}) {
                 inputTokenLimit: cap.maxTokens,
                 outputTokenLimit: cap.maxOutputTokens,
                 supportedGenerationMethods: ['generateContent', 'countTokens'],
+                ...(0, modelIcons_1.iconDetails)(model),
             },
         };
     }));

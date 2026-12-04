@@ -1216,7 +1216,7 @@ window.addEventListener('DOMContentLoaded', () => {
             const thinking = field(advancedGrid, 'Thinking budget (tokens)', 'agy-thinking-budget', existing?.thinkingBudget != null ? String(existing.thinkingBudget) : '', 'number');
             const levelList = field(advancedGrid, 'Reasoning levels (slider)', 'agy-reasoning-levels', Array.isArray(existing?.reasoningLevels) ? existing.reasoningLevels.join(', ') : '');
             levelList.placeholder = 'auto';
-            advancedGrid.append(element('p', 'agy-muted', 'Which levels the effort slider offers for this model, comma separated and weakest first. Leave blank for the provider preset (DeepSeek: default/none/low/high/max, StepFun: default/low/medium/high, others: default/low/medium/high). Anything the provider does not document will be rejected there.'));
+            advancedGrid.append(element('p', 'agy-muted', 'Which levels the effort slider offers for this model, comma separated and weakest first. Leave blank for the native provider preset (DeepSeek: default/none/low/high/max; Step 5: default/low/medium/high/xhigh/max; Step 5 Preview and Step 3.7 Flash: default/low/medium/high; Step 3.5 Flash: default/low/high; Qwen4-Max: default/none/low/high/xhigh; Qwen3.8 Max/Flash: default/none/low/medium/xhigh; others: default/low/medium/high). Anything the provider does not document will be rejected there.'));
             const compactionEffort = selectField(advancedGrid, 'Compaction reasoning effort', 'agy-compaction-effort', ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map((value) => [
                 value,
                 value || 'Use normal model settings',

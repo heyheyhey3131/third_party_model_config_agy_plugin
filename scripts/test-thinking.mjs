@@ -4,8 +4,7 @@
 // Verifies, without starting Antigravity:
 //   1. DeepSeek / StepFun reasoning models are detected as thinking-capable,
 //      so the native IDE advertises supportsThinking and shows its selector.
-//   2. readNativeRequestEffort maps the native thinkingConfig to low/medium/high
-//      (the only reasoning_effort values both providers accept).
+//   2. readNativeRequestEffort maps the native thinkingConfig to a native effort.
 //   3. applyRequestOptions emits reasoning_effort for OpenAI-format models when
 //      a per-turn effort is set, and leaves non-thinking models untouched.
 import path from 'path';
@@ -31,6 +30,8 @@ const models = [
   { name: 'models/deepseek/deepseek-v4-pro', provider: 'deepseek', apiFormat: 'openai', externalModelName: 'deepseek-v4-pro', displayName: 'DeepSeek-V4-Pro' },
   { name: 'models/custom/step-5-preview', provider: 'custom', apiFormat: 'openai', externalModelName: 'step-5-preview', displayName: 'Step 5 Preview' },
   { name: 'models/custom/step-3.7-flash', provider: 'custom', apiFormat: 'openai', externalModelName: 'step-3.7-flash', displayName: 'Step 3.7 Flash' },
+  { name: 'models/custom/step-5', provider: 'custom', apiFormat: 'openai', externalModelName: 'step-5', displayName: 'Step 5' },
+  { name: 'models/custom/step-3.5-flash', provider: 'custom', apiFormat: 'openai', externalModelName: 'step-3.5-flash', displayName: 'Step 3.5 Flash' },
 ];
 for (const m of models) {
   const cap = modelUtils.detectModelCapabilities(m);
@@ -84,7 +85,7 @@ const sampled = requestOptions.applyRequestOptions({ ...base, temperature: 0.2, 
   { ...models[0], reasoningEffort: 'max' }, 'openai', false, undefined);
 check('deepseek thinking drops sampling controls',
   sampled.temperature === undefined && sampled.presence_penalty === undefined && sampled.frequency_penalty === undefined);
-// StepFun accepts low/medium/high and gets no DeepSeek-only toggle
+// Step 5 Preview accepts low/medium/high and gets no DeepSeek-only toggle
 const step = requestOptions.applyRequestOptions(base, { ...models[2], reasoningEffort: 'medium' }, 'openai', false, undefined);
 check('stepfun reasoning_effort medium', step.reasoning_effort === 'medium' && step.thinking === undefined);
 // google format must not receive reasoning_effort
@@ -106,8 +107,16 @@ check('schema accepts reasoningEffort max', maxCheck.valid === true, maxCheck.er
 const levels = require(path.join(PROXY, 'reasoningLevels.js'));
 check('deepseek levels', JSON.stringify(levels.levelsForModel(models[0])) === '["default","none","low","high","max"]',
   JSON.stringify(levels.levelsForModel(models[0])));
-check('stepfun levels', JSON.stringify(levels.levelsForModel(models[2])) === '["default","low","medium","high"]',
+check('step 5 preview levels', JSON.stringify(levels.levelsForModel(models[2])) === '["default","low","medium","high"]',
   JSON.stringify(levels.levelsForModel(models[2])));
+check('step 5 levels', JSON.stringify(levels.levelsForModel(models[4])) === '["default","low","medium","high","xhigh","max"]',
+  JSON.stringify(levels.levelsForModel(models[4])));
+check('step 3.5 flash levels', JSON.stringify(levels.levelsForModel(models[5])) === '["default","low","high"]',
+  JSON.stringify(levels.levelsForModel(models[5])));
+check('qwen4 max levels', JSON.stringify(levels.levelsForModel({ name: 'models/custom/qwen4-max', externalModelName: 'qwen4-max' })) === '["default","none","low","high","xhigh"]',
+  JSON.stringify(levels.levelsForModel({ name: 'models/custom/qwen4-max', externalModelName: 'qwen4-max' })));
+check('qwen3.8 flash levels', JSON.stringify(levels.levelsForModel({ name: 'models/custom/qwen3.8-flash', externalModelName: 'qwen3.8-flash' })) === '["default","none","low","medium","xhigh"]',
+  JSON.stringify(levels.levelsForModel({ name: 'models/custom/qwen3.8-flash', externalModelName: 'qwen3.8-flash' })));
 check('generic levels', JSON.stringify(levels.levelsForModel({ name: 'models/custom/x', provider: 'custom', externalModelName: 'x' })) === '["default","low","medium","high"]');
 check('explicit reasoningLevels wins',
   JSON.stringify(levels.levelsForModel({ provider: 'custom', reasoningLevels: ['high', 'none', 'low'] })) === '["none","low","high"]');
@@ -116,6 +125,7 @@ check('single explicit level falls back to preset',
 check('unknown level token rejected', levels.normalizeLevel('ultra') === 'ultra' && levels.isLevel('ultra') === false);
 check('off aliases to none', levels.normalizeLevel('OFF') === 'none');
 check('saved effort becomes current', levels.defaultLevelForModel({ provider: 'deepseek', reasoningEffort: 'high' }) === 'high');
+check('step 5 saved max becomes current', levels.defaultLevelForModel({ ...models[4], reasoningEffort: 'max' }) === 'max');
 check('unsaved level falls back to default', levels.defaultLevelForModel({ provider: 'stepfun', reasoningEffort: 'max' }) === 'default');
 
 const schemaLevels = schemaValidator.validateCustomModel({

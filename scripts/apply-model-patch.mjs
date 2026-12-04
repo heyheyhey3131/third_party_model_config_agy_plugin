@@ -3,7 +3,7 @@
  * apply-model-patch.mjs — (re)apply the Antigravity third-party model patch.
  *
  * The patch consists of:
- *   1. a payload tree  `dist/modelPatch/**`            (43 files, version-independent)
+ *   1. a payload tree  `dist/modelPatch/**`            (version-independent)
  *   2. anchored edits  in dist/main.js                 (install desktop runtime)
  *                      in dist/languageServer.js       (start local proxy, point LS at it)
  *   3. an appended blob in dist/preload.js             (custom-model management UI)

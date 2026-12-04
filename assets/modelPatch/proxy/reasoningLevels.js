@@ -49,9 +49,23 @@ function modelIdText(model) {
 function isDeepSeek(model) {
     return model.provider === 'deepseek' || /deepseek/i.test(modelIdText(model));
 }
+function isStep5(model) {
+    const text = modelIdText(model);
+    return !/preview/i.test(text) &&
+        /(?:^|[\s/_.-])step-?(?:5)(?:[\s/_.-]|$)/i.test(text);
+}
+function isStep35Flash(model) {
+    return /(?:^|[\s/_.-])step-?(?:3\.5)(?:[-_ ]?flash)?(?:[\s/_.-]|$)/i.test(modelIdText(model));
+}
 function isStepFun(model) {
     return /stepfun/i.test(String(model.provider || '')) ||
         /(?:^|[\s/_.-])step-?(?:5|3\.7|3\.5|router)(?:[\s/_.-]|$)/i.test(modelIdText(model));
+}
+function isQwen4Max(model) {
+    return /qwen4-max(?:-preview)?/i.test(modelIdText(model));
+}
+function isQwen38(model) {
+    return /qwen3\.8-(?:max|flash)(?:-\d{4})?/i.test(modelIdText(model));
 }
 function isOpenAiReasoningFamily(model) {
     return /(?:^|[\s/_.-])(?:gpt-5|gpt-oss|o[1-9])(?:[\s/_.-]|$)/i.test(modelIdText(model));
@@ -60,9 +74,9 @@ function isOpenAiReasoningFamily(model) {
  * Native level set for one model.
  *
  * An explicit `reasoningLevels` array always wins, so a user can advertise
- * exactly what their endpoint accepts. Otherwise the provider families whose
- * documented levels we know get their own sets, and everything else gets the
- * conservative four levels every OpenAI-compatible reasoning model accepts.
+ * exactly what their endpoint accepts. Otherwise use the documented native
+ * set for the detected family; unknown OpenAI-compatible models get the
+ * conservative four-level fallback.
  */
 function levelsForModel(model) {
     const configured = normalizeLevels(model.reasoningLevels);
@@ -70,8 +84,16 @@ function levelsForModel(model) {
         return configured;
     if (isDeepSeek(model))
         return ['default', 'none', 'low', 'high', 'max'];
+    if (isStep5(model))
+        return ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+    if (isStep35Flash(model))
+        return ['default', 'low', 'high'];
     if (isStepFun(model))
         return ['default', 'low', 'medium', 'high'];
+    if (isQwen4Max(model))
+        return ['default', 'none', 'low', 'high', 'xhigh'];
+    if (isQwen38(model))
+        return ['default', 'none', 'low', 'medium', 'xhigh'];
     if (isOpenAiReasoningFamily(model))
         return ['default', 'minimal', 'low', 'medium', 'high'];
     return ['default', 'low', 'medium', 'high'];
