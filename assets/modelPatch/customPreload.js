@@ -10,6 +10,7 @@ const storageAPI = {
     testModelGeneration: (model) => electron_1.ipcRenderer.invoke('storage:test-model-generation', model),
     getPresets: () => electron_1.ipcRenderer.invoke('storage:get-provider-presets'),
     discoverModels: (params) => electron_1.ipcRenderer.invoke('storage:discover-models', params),
+    getResponseAttributions: () => electron_1.ipcRenderer.invoke('storage:get-response-attributions'),
 };
 window.addEventListener('DOMContentLoaded', () => {
     let modelList = [];
@@ -557,6 +558,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (mount)
             findRefreshButton(mount)?.click();
         restore();
+        window.postMessage({ type: 'agy-attribution-sync-request', force: true }, '*');
     }
     function uniqueName(base) {
         let name = base, index = 2;
@@ -1799,6 +1801,10 @@ window.addEventListener('DOMContentLoaded', () => {
             const trigger = document.getElementById(candidate.getAttribute('aria-labelledby') || '');
             if (trigger?.closest('[role="menuitem"], [role="menuitemradio"]'))
                 return false;
+            const triggerLabel = trigger?.getAttribute('aria-label') || trigger?.textContent?.trim() || '';
+            // 模型菜单容器一出现就放搜索框，不等模型列表/View Usage 文字异步加载。
+            if (/^Select model\b/i.test(triggerLabel))
+                return true;
             const leaves = Array.from(candidate.querySelectorAll('*')).filter((node) => !node.children.length);
             const labels = leaves.map((node) => node.textContent?.trim() || '').filter(Boolean);
             return labels.slice(0, 2).includes('Model') && labels.some((label) => /^View\s+Usage$/i.test(label));
@@ -1874,23 +1880,455 @@ window.addEventListener('DOMContentLoaded', () => {
         });
         pickerSearch = { menu, update, cleanup: () => { for (const node of displays.keys())
                 restore(node); box.remove(); empty.remove(); } };
-        setTimeout(() => { if (box.isConnected && pickerVisible(menu))
-            input.focus(); }, 0);
+        const focusSearch = () => { if (box.isConnected && pickerVisible(menu))
+            input.focus({ preventScroll: true }); };
+        // 原生菜单会在自身 effect 中聚焦首项；等一帧再抢回搜索框，避免即时出现后被原生焦点覆盖。
+        if (typeof window.requestAnimationFrame === 'function')
+            window.requestAnimationFrame(() => {
+            focusSearch();
+            // 个别首次打开会晚一帧再聚焦首项，第二帧补一次，且只在菜单仍可见时生效。
+            window.requestAnimationFrame(focusSearch);
+        });
+        else
+            queueMicrotask(focusSearch);
+    }
+    const RESPONSE_ATTRIBUTION_MAIN_WORLD = `(() => {
+  if (window.__agResponseAttributionInstalled) return;
+  window.__agResponseAttributionInstalled = true;
+  const STYLE_ID = 'agy-response-attribution-style';
+  const NAMED_NATIVE_MODELS = {
+    246: 'Gemini 2.5 Pro',
+    281: 'Claude 4 Sonnet',
+    282: 'Claude 4 Sonnet (Thinking)',
+    290: 'Claude 4 Opus',
+    291: 'Claude 4 Opus (Thinking)',
+    312: 'Gemini 2.5 Flash',
+    313: 'Gemini 2.5 Flash (Thinking)',
+    327: 'Gemini 2.5 Pro',
+    329: 'Gemini 2.5 Flash (Thinking)',
+    330: 'Gemini 2.5 Flash Lite',
+    331: 'Gemini 2.5 Pro',
+    332: 'Gemini 2.5 Flash Image Preview',
+    333: 'Claude 4.5 Sonnet',
+    334: 'Claude 4.5 Sonnet (Thinking)',
+    340: 'Claude 4.5 Haiku',
+    341: 'Claude 4.5 Haiku (Thinking)',
+    342: 'GPT-OSS 120B (Medium)',
+  };
+  let snapshot = { modelsByEnum: {}, records: [] };
+  let snapshotVersion = 0;
+  let scanQueued = false;
+  const syncedByVersion = new WeakMap();
+  const subscribedStores = new WeakSet();
+  const attributionA11y = new WeakMap();
+  const sha256Hex = (str) => {
+    const bytes = typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(str)
+      : (() => {
+          const s = unescape(encodeURIComponent(str));
+          const a = new Uint8Array(s.length);
+          for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+          return a;
+        })();
+    const K = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    const bitLen = bytes.length * 8;
+    const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+    const padded = new Uint8Array(paddedLen);
+    padded.set(bytes);
+    padded[bytes.length] = 0x80;
+    const view = new DataView(padded.buffer);
+    view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+    view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+    const w = new Int32Array(64);
+    const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+    for (let i = 0; i < paddedLen; i += 64) {
+      for (let t = 0; t < 16; t++) w[t] = view.getInt32(i + t * 4, false);
+      for (let t = 16; t < 64; t++) {
+        const s0 = rotr(7, w[t - 15]) ^ rotr(18, w[t - 15]) ^ (w[t - 15] >>> 3);
+        const s1 = rotr(17, w[t - 2]) ^ rotr(19, w[t - 2]) ^ (w[t - 2] >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let t = 0; t < 64; t++) {
+        const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+        const ch = (e & f) ^ (~e & g);
+        const temp1 = (h + S1 + ch + K[t] + w[t]) | 0;
+        const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + temp1) | 0; d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+  };
+  const hashSignal = (kind, value) => {
+    const normalized = typeof value === 'string' ? value.replace(/\\r\\n/g, '\\n').trim() : '';
+    return normalized ? kind + ':' + sha256Hex(kind + ':' + normalized).slice(0, 32) : '';
+  };
+  const findStepsOnFieldset = (fieldset) => {
+    if (!fieldset || typeof fieldset !== 'object') return null;
+    const key = Object.keys(fieldset).find((name) => name.startsWith('__reactFiber$') || name.startsWith('__reactInternalInstance$'));
+    if (!key) return null;
+    const start = fieldset[key];
+    let best = null;
+    for (const root of [start, start?.alternate]) {
+      let cur = root;
+      for (let i = 0; cur && i < 8; i++, cur = cur.child) {
+        const steps = cur.memoizedProps?.steps;
+        if (Array.isArray(steps) && steps.length && (!best || steps.length > best.length)) best = steps;
+      }
+      cur = root?.return;
+      for (let i = 0; cur && i < 4; i++, cur = cur.return) {
+        const steps = cur.memoizedProps?.steps;
+        if (Array.isArray(steps) && steps.length && (!best || steps.length > best.length)) best = steps;
+      }
+    }
+    return best;
+  };
+  const collectConfigEntries = (list, target) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const enumVal = item.modelOrAlias?.choice?.case === 'model' ? item.modelOrAlias.choice.value : item.value;
+      const label = typeof item.label === 'string' && item.label.trim()
+        ? item.label.trim()
+        : typeof item.displayName === 'string' && item.displayName.trim()
+          ? item.displayName.trim()
+          : '';
+      if (typeof enumVal === 'number' && Number.isFinite(enumVal) && enumVal > 0 && label) {
+        const key = String(enumVal);
+        if (!target[key] || !item.isCustom) {
+          target[key] = { label, isCustom: Boolean(item.isCustom) };
+        }
+      }
+    }
+  };
+  const collectFiberModels = (anchorNode, onStoreUpdate) => {
+    const out = {};
+    const roots = [anchorNode];
+    const trigger = typeof document?.querySelector === 'function' ? document.querySelector('[data-testid="model-selector-trigger"]') : null;
+    if (trigger && trigger !== anchorNode) roots.push(trigger);
+    let foundStore = false;
+    let foundVisible = false;
+    for (const node of roots) {
+      if (!node || typeof node !== 'object') continue;
+      const key = Object.keys(node).find((name) => name.startsWith('__reactFiber$') || name.startsWith('__reactInternalInstance$'));
+      if (!key) continue;
+      let cur = node[key];
+      for (let i = 0; cur && i < 280; i++, cur = cur.return) {
+        const props = cur.memoizedProps;
+        if (!props || typeof props !== 'object') continue;
+        const val = props.value;
+        if (val && typeof val === 'object') {
+          collectConfigEntries(val.visibleModelConfigs, out);
+          collectConfigEntries(val.modelOptions, out);
+          collectConfigEntries(val.customModels, out);
+          if (Array.isArray(val.visibleModelConfigs) && val.visibleModelConfigs.length) foundVisible = true;
+          const store = val.store;
+          if (!foundStore && store && typeof store.getState === 'function') {
+            foundStore = true;
+            try {
+              const state = store.getState();
+              collectConfigEntries(state?.userStatus?.cascadeModelConfigData?.clientModelConfigs, out);
+              collectConfigEntries(state?.userStatus?.remoteCascadeModelConfigOverride?.clientModelConfigs, out);
+              const byLoc = state?.locationModelConfigs?.byLocation;
+              if (byLoc && typeof byLoc === 'object') {
+                for (const loc of Object.values(byLoc)) collectConfigEntries(loc?.clientModelConfigs, out);
+              }
+              if (typeof store.subscribe === 'function' && !subscribedStores.has(store)) {
+                subscribedStores.add(store);
+                let prevUserCfg = state?.userStatus?.cascadeModelConfigData;
+                let prevLocCfg = state?.locationModelConfigs;
+                let prevCustom = state?.customModels;
+                store.subscribe(() => {
+                  try {
+                    const next = store.getState();
+                    if (
+                      next?.userStatus?.cascadeModelConfigData !== prevUserCfg ||
+                      next?.locationModelConfigs !== prevLocCfg ||
+                      next?.customModels !== prevCustom
+                    ) {
+                      prevUserCfg = next?.userStatus?.cascadeModelConfigData;
+                      prevLocCfg = next?.locationModelConfigs;
+                      prevCustom = next?.customModels;
+                      onStoreUpdate?.();
+                    }
+                  } catch {}
+                });
+              }
+            } catch {}
+          }
+        }
+        if (Array.isArray(props.modelOptions)) collectConfigEntries(props.modelOptions, out);
+        if (foundStore && foundVisible) break;
+      }
+      if (foundStore && foundVisible) break;
+    }
+    return out;
+  };
+  const timestampMs = (ts) => {
+    if (!ts || typeof ts !== 'object') return 0;
+    const sec = Number(ts.seconds ?? 0);
+    const nan = Number(ts.nanos ?? 0);
+    return Number.isFinite(sec) && sec > 0 ? sec * 1000 + Math.floor((Number.isFinite(nan) ? nan : 0) / 1e6) : 0;
+  };
+  const resolveTurnAttribution = (currentSnapshot, steps, extraModels = {}) => {
+    if (!Array.isArray(steps) || !steps.length) return { label: '', matchedRecord: false, hasSignals: false, isCustom: false };
+    const modelsByEnum = currentSnapshot?.modelsByEnum || {};
+    const generatorModels = [];
+    const fallbackUserModels = [];
+    const seenModels = new Set();
+    const seenUserModels = new Set();
+    const addModel = (target, seen, value) => {
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0 && !seen.has(value)) {
+        seen.add(value);
+        target.push(value);
+      }
+    };
+    const plannerEntries = [];
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const s = steps[i];
+      if (!s || typeof s !== 'object') continue;
+      const meta = s.metadata;
+      if (s.step?.case === 'userInput') {
+        addModel(fallbackUserModels, seenUserModels, meta?.requestedModel?.choice?.case === 'model' ? meta.requestedModel.choice.value : undefined);
+        continue;
+      }
+      addModel(generatorModels, seenModels, meta?.generatorModel);
+      addModel(generatorModels, seenModels, meta?.requestedModel?.choice?.case === 'model' ? meta.requestedModel.choice.value : undefined);
+      if (s.step?.case === 'plannerResponse' && s.step.value && typeof s.step.value === 'object') {
+        const v = s.step.value;
+        const fps = [];
+        const seenFp = new Set();
+        const pushFp = (fp) => { if (fp && !seenFp.has(fp)) { seenFp.add(fp); fps.push(fp); } };
+        pushFp(hashSignal('text', v.response));
+        pushFp(hashSignal('thought', v.thinking));
+        if (Array.isArray(v.toolCalls)) {
+          for (const call of v.toolCalls.slice(0, 16)) {
+            const callId = call?.id || call?.name;
+            if (typeof callId === 'string' && callId.trim()) pushFp(hashSignal('tool', callId.trim()));
+          }
+        }
+        plannerEntries.push({ createdAtMs: timestampMs(meta?.createdAt), fingerprints: fps });
+      }
+    }
+    const candidatesEnum = generatorModels.length ? generatorModels : fallbackUserModels;
+    let matchedEntry = null;
+    for (const value of candidatesEnum) {
+      const key = String(value);
+      const snapEntry = modelsByEnum[key];
+      const fiberEntry = extraModels && extraModels[key];
+      const namedLabel = NAMED_NATIVE_MODELS[value];
+      if (snapEntry?.kind === 'custom' || (snapEntry && snapEntry.kind !== 'native' && snapEntry.name)) {
+        matchedEntry = {
+          kind: 'custom',
+          name: snapEntry.name || '',
+          displayLabel: snapEntry.displayLabel || fiberEntry?.label || '',
+        };
+        break;
+      }
+      if (snapEntry || fiberEntry || namedLabel) {
+        matchedEntry = {
+          kind: 'native',
+          name: '',
+          displayLabel: snapEntry?.displayLabel || fiberEntry?.label || namedLabel || '',
+        };
+        break;
+      }
+    }
+    if (!matchedEntry || !matchedEntry.displayLabel) return { label: '', matchedRecord: false, hasSignals: false, isCustom: false };
+    if (matchedEntry.kind !== 'custom') {
+      return { label: matchedEntry.displayLabel, matchedRecord: false, hasSignals: false, isCustom: false };
+    }
+    const records = Array.isArray(currentSnapshot?.records) ? currentSnapshot.records : [];
+    for (const entry of plannerEntries) {
+      if (!entry.fingerprints.length) continue;
+      const fpSet = new Set(entry.fingerprints);
+      const candidates = records.filter((record) => {
+        if (!record || !Array.isArray(record.fingerprints)) return false;
+        if (record.primaryName && matchedEntry.name && record.primaryName !== matchedEntry.name) return false;
+        return record.fingerprints.some((fp) => fpSet.has(fp));
+      });
+      if (candidates.length === 1) return { label: candidates[0].displayLabel, matchedRecord: true, hasSignals: true, isCustom: true };
+      if (candidates.length > 1) {
+        if (entry.createdAtMs > 0) {
+          let best = candidates[0];
+          let bestDelta = Math.abs((best.ts || 0) - entry.createdAtMs);
+          for (let i = 1; i < candidates.length; i++) {
+            const delta = Math.abs((candidates[i].ts || 0) - entry.createdAtMs);
+            if (delta < bestDelta) { best = candidates[i]; bestDelta = delta; }
+          }
+          return { label: best.displayLabel, matchedRecord: true, hasSignals: true, isCustom: true };
+        }
+        return { label: candidates[0].displayLabel, matchedRecord: true, hasSignals: true, isCustom: true };
+      }
+    }
+    return {
+      label: matchedEntry.displayLabel || '',
+      matchedRecord: false,
+      hasSignals: plannerEntries.some((entry) => entry.fingerprints.length > 0),
+      isCustom: true,
+    };
+  };
+  const applyRowAttribution = (row, label) => {
+    if (label) {
+      let original = attributionA11y.get(row);
+      if (!original) {
+        original = { ariaLabel: row.getAttribute('aria-label'), role: row.getAttribute('role') };
+        attributionA11y.set(row, original);
+      }
+      if (row.getAttribute('data-ag-model-version') !== label) row.setAttribute('data-ag-model-version', label);
+      const accessibleLabel = (original.ariaLabel || 'Response actions') + ': ' + label;
+      if (row.getAttribute('aria-label') !== accessibleLabel) row.setAttribute('aria-label', accessibleLabel);
+      if (!original.role && !row.hasAttribute('role')) row.setAttribute('role', 'group');
+      return;
+    }
+    if (row.hasAttribute('data-ag-model-version')) row.removeAttribute('data-ag-model-version');
+    const original = attributionA11y.get(row);
+    if (!original) return;
+    for (const [name, value] of [['aria-label', original.ariaLabel], ['role', original.role]]) {
+      if (value === null || value === undefined) row.removeAttribute(name);
+      else if (row.getAttribute(name) !== value) row.setAttribute(name, value);
+    }
+    attributionA11y.delete(row);
+  };
+  const installStyle = () => {
+    if (document.getElementById(STYLE_ID) || !document.head) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent =
+      '[data-testid="cascade-system-message-toolbar"] > [data-ag-model-version]::after{' +
+        'content:attr(data-ag-model-version) / "";' +
+        'color:var(--muted-foreground,#a1a1aa);' +
+        'font-size:0.75rem;line-height:1.25rem;padding-inline:0.25rem;' +
+        'min-inline-size:0;max-inline-size:min(100%,24rem);' +
+        'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' +
+      '}' +
+      '[data-testid="cascade-system-message-toolbar"] > [data-ag-model-version]:has(> span[data-screenshot-volatile])::after{' +
+        'content:"\\\\00b7\\\\00a0\\\\00a0" attr(data-ag-model-version) / "";' +
+        'padding-inline-start:0;margin-inline-start:-0.25rem;' +
+      '}';
+    document.head.append(style);
+  };
+  const scan = () => {
+    installStyle();
+    let needsRefresh = false;
+    let fiberModels = null;
+    const fieldsets = document.querySelectorAll('fieldset[aria-label="Response actions"]');
+    for (const fieldset of fieldsets) {
+      if (!fiberModels) fiberModels = collectFiberModels(fieldset, scheduleScan);
+      const toolbar = fieldset.querySelector('[data-testid="cascade-system-message-toolbar"]');
+      const row = toolbar && Array.from(toolbar.children).find((node) => node.tagName === 'DIV' && node.querySelector('button'));
+      if (!row) continue;
+      const steps = findStepsOnFieldset(fieldset);
+      const result = resolveTurnAttribution(snapshot, steps, fiberModels);
+      applyRowAttribution(row, result.label);
+      if (!fieldset.disabled && result.isCustom && result.hasSignals && !result.matchedRecord && syncedByVersion.get(fieldset) !== snapshotVersion) {
+        syncedByVersion.set(fieldset, snapshotVersion);
+        needsRefresh = true;
+      }
+    }
+    if (needsRefresh) window.postMessage({ type: 'agy-attribution-sync-request', force: true }, '*');
+  };
+  const scheduleScan = () => {
+    if (scanQueued) return;
+    scanQueued = true;
+    queueMicrotask(() => { scanQueued = false; scan(); });
+  };
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || event.data?.type !== 'agy-attribution-snapshot' || !event.data.snapshot) return;
+    snapshot = event.data.snapshot;
+    snapshotVersion += 1;
+    scheduleScan();
+  });
+  const root = document.body || document.documentElement;
+  if (root) {
+    const observer = new MutationObserver(() => scheduleScan());
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'aria-hidden', 'data-state'] });
+    window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+  }
+  window.__agResolveTurnAttribution = resolveTurnAttribution;
+  scan();
+  window.postMessage({ type: 'agy-attribution-sync-request', force: true }, '*');
+})();`;
+    let attributionInstalled = false;
+    let attributionInFlight = false;
+    let attributionPending = false;
+    let lastAttributionSync = 0;
+    function pushAttributionSnapshot(force = false) {
+        const now = Date.now();
+        if (!force && now - lastAttributionSync < 300)
+            return;
+        if (attributionInFlight) {
+            attributionPending = true;
+            return;
+        }
+        attributionInFlight = true;
+        lastAttributionSync = now;
+        void storageAPI.getResponseAttributions()
+            .then((snapshot) => {
+            if (snapshot?.success)
+                window.postMessage({ type: 'agy-attribution-snapshot', snapshot }, '*');
+        })
+            .catch(() => { })
+            .finally(() => {
+            attributionInFlight = false;
+            if (attributionPending) {
+                attributionPending = false;
+                void pushAttributionSnapshot(true);
+            }
+        });
+    }
+    function installResponseAttribution() {
+        if (attributionInstalled)
+            return;
+        attributionInstalled = true;
+        window.addEventListener('message', (event) => {
+            if (event.source === window && event.data?.type === 'agy-attribution-sync-request')
+                pushAttributionSnapshot(Boolean(event.data.force));
+        });
+        if (electron_1?.webFrame && typeof electron_1.webFrame.executeJavaScript === 'function')
+            void electron_1.webFrame.executeJavaScript(RESPONSE_ATTRIBUTION_MAIN_WORLD).catch(() => { });
+        pushAttributionSnapshot(true);
     }
     function setupInjectionObserver() {
+        installResponseAttribution();
         injectCustomModelsSection();
         if (!document.body)
             return;
         checkModelPickerSearch();
         fleetTimer = setInterval(() => { void refreshFleetQuotas(); }, 30000);
         let pending;
+        let pickerCheckQueued = false;
+        const schedulePickerCheck = () => {
+            if (pickerCheckQueued)
+                return;
+            pickerCheckQueued = true;
+            queueMicrotask(() => {
+                pickerCheckQueued = false;
+                checkModelPickerSearch();
+            });
+        };
         const observer = new MutationObserver(() => {
+            // 模型菜单出现时立即检查，避免搜索框等待设置区的 150ms 防抖。
+            schedulePickerCheck();
             if (pending)
                 clearTimeout(pending);
             pending = setTimeout(() => {
                 pending = undefined;
                 injectCustomModelsSection();
-                checkModelPickerSearch();
             }, 150);
         });
         observer.observe(document.body, {

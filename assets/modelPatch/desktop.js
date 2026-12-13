@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.install = install;
 /** Custom-model integration installed alongside the current vendor desktop runtime. */
 const electron_1 = require("electron");
+const logModule = require("electron-log");
 const customIpc_1 = require("./customIpc");
 const proxy_1 = require("./proxy");
 const modelIcons_1 = require("./modelIcons");
@@ -11,6 +12,21 @@ function install(getLanguageServerPort) {
     if (installed)
         return;
     installed = true;
+    // GUI launchers can leave a broken pipe. Keep file logging and real terminals.
+    const consoleTransport = (logModule.default || logModule).transports?.console;
+    if (consoleTransport && (!process.stdout?.isTTY || !process.stderr?.isTTY))
+        consoleTransport.level = false;
+    for (const stream of [process.stdout, process.stderr]) {
+        stream?.on('error', (error) => {
+            if (error.code === 'EPIPE') {
+                if (consoleTransport)
+                    consoleTransport.level = false;
+            }
+            else if (stream.listenerCount('error') === 1) {
+                throw error;
+            }
+        });
+    }
     (0, proxy_1.setLanguageServerPortResolver)(getLanguageServerPort);
     (0, customIpc_1.registerCustomModelHandlers)();
     // Registered before the vendor's ready callback, without replacing its startup,

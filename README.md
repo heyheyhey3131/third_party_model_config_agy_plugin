@@ -22,7 +22,7 @@ language_server.exe
 
 | 部分 | 位置 | 说明 |
 | --- | --- | --- |
-| 运行时 | 本插件 `assets/modelPatch/**`（59 个文件） | 本地代理、OpenAI/Anthropic/Google/Ollama 翻译器、`thoughtSignature` 回放、多账号故障转移、自定义模型管理与加密存储、模型选择器品牌图标 |
+| 运行时 | 本插件 `assets/modelPatch/**`（78 个文件） | 本地代理、OpenAI/Anthropic/Google/Ollama 翻译器、`thoughtSignature` 回放、多账号故障转移、自定义模型管理与加密存储、模型选择器提供商品牌图标、回复模型归属 |
 | 依赖 | 宿主 `app.asar/node_modules/electron-log` | 由 asar 内转发入口把 `require("electron-log")` 指回宿主已加载的那一份；插件不再自带副本（第二份会抢 `_ELECTRON_LOG_` IPC 并让主进程崩溃） |
 | 转发入口 | `dist/modelPatch/desktop.js`、`dist/modelPatch/proxy.js` | asar 内只有几十行的 generated forwarder，运行时从本插件目录 `require` 真实实现 |
 | 主进程编辑 | `dist/main.js` | 安装 desktop 运行时（拦截 `GetAvailableModels` / `SetCloudCodeURL`） |
@@ -69,7 +69,8 @@ node scripts/apply-model-patch.mjs --asar <path>      # 指定其它 app.asar
 1. 运行 `scripts\activate-patch.bat` 选 `1`（自动关闭 → 应用 → 重启）；或
 2. 让 agent 调用 `model-patch-manager` 技能重新应用。
 
-补丁应用是幂等的：已应用时再跑一次只会提示 `already applied`。
+补丁应用是幂等的：已应用时再跑一次只会提示 `already applied`。即使标记已存在，
+apply 也会刷新 preload 的 `appendFile` 内容，避免插件运行时资产更新后仍加载旧 blob。
 每次应用前会自动备份 `app.asar.model-patch-<version>.bak`（每个版本一份），
 回退就是用备份覆盖 `app.asar`。
 
@@ -91,13 +92,14 @@ third-party-model-patch/
 │   ├── logo.svg
 │   ├── patches.json             # 锚点编辑定义（main.js / languageServer.js / preload.js）
 │   ├── preload-inject.js        # 追加到 preload.js 的 UI 注入 blob
-│   └── modelPatch/**            # 59 个补丁运行时文件（真实实现，随插件走）
+│   └── modelPatch/**            # 78 个补丁运行时文件（真实实现，随插件走）
 ├── scripts/
 │   ├── apply-model-patch.mjs    # 纯 Node 重打补丁器（无第三方依赖）
 │   ├── rebuild-assets.mjs       # 维护：从 clean/patched asar 重新生成 assets
 │   ├── test-forwarder.mjs       # 自检：forwarder 语法 + 真实 require 链路
 │   ├── test-thinking.mjs        # 自检：思考能力识别 + 档位映射 + reasoning_effort
 │   ├── test-model-icons.mjs     # 自检：品牌图标识别 + 目录元数据/CSS 装饰
+│   ├── test-response-attribution.mjs # 自检：每次回复/fallback 的实际模型归属
 │   ├── cleanup-effort-variants.mjs # 清理旧版按档位复制的重复模型条目
 │   ├── patch-guardian.cjs       # 常驻守护：更新后自动重打两个补丁（开机自启）
 │   ├── activate-patch.ps1
@@ -112,22 +114,23 @@ third-party-model-patch/
 node scripts\test-forwarder.mjs
 node scripts\test-thinking.mjs
 node scripts\test-model-icons.mjs
+node scripts\test-response-attribution.mjs
 ```
 
 ## 模型图标
 
-第三方模型在原生模型选择器里会自动显示品牌图标，尺寸、留白与内置模型一致
-（14px、`object-contain`、左右主题通用）。图标**跟随实际提供商**：先按 `apiUrl`
-的 API 主机识别（如 `api.deepseek.com`、`token-plan.maas.qianwenaiapi.com`、
-`api.stepfun.com`），再按 `provider`，最后才回退到模型名。因此 Qwen 托管的
-`deepseek-v4.1-flash-1017` 显示千问图标，只有官方 DeepSeek 端点的模型才显示
-DeepSeek 图标。覆盖 DeepSeek、Qwen、StepFun、Claude、OpenAI、Gemini、Kimi、
-GLM、MiniMax、Llama、Mistral、Ollama；无法识别时使用中性默认图标，不需要额外配置。
+第三方模型在原生模型选择器里会自动显示提供商品牌图标，尺寸、缩进与间距对齐内置模型
+（列表行填充原生 `[data-icon]` 槽位；输入框触发器使用 `padding-left: 6px` + `16px` 图标盒内嵌 `12px` 图标，匹配内置 Google 图标的左缩进与文字间距，左右主题通用）。图标**严格跟随实际提供商**（不再按模型名猜测）：
+先按 `apiUrl` 的 API 主机识别（如 `api.deepseek.com`、`api.kimi.com` / `api.moonshot.ai`、
+`token-plan.maas.qianwenaiapi.com`、`api.stepfun.com`、`openrouter.ai`、`api.siliconflow.cn`），
+再按 `provider` 字段识别；因此来自 Moonshot 的 `Kimi K3.1 Pro` 显示 Moonshot 图标，
+阿里云百炼/千问平台托管的 `deepseek-*` 显示阿里云图标，Anthropic / Google / Z.AI 等均使用各自提供商图标，
+未知中转站或 `custom` 未识别到提供商时回退为中性默认图标（`generic.svg`）。
 
 代理把 `iconDetails` 写入注入的模型目录，优先走原生渲染。由于模型选择器实际渲染在
 Hub 的 `WebContentsView`（而非顶层窗口），桌面运行时通过 `web-contents-created`
 定位真实 Hub 文档并用 `insertCSS` 注入一张纯样式表：行内预留的图标位直接着色，
-触发器用 `::before` 伪元素补一个 14px 图标，已有原生图标则跳过。样式表不新增、删除
+触发器无原生槽位时用 `::before` 伪元素补一个 `16px` 图标盒（内嵌 `12px` 居中图标，有原生 `<img>` 时同步设置 `16px` + `2px` 内边距以保持对齐）。样式表不新增、删除
 或移动任何 DOM 节点，也不注册 `MutationObserver` / 定时器，因此不会干扰 React 对
 选择器的协调，更不会影响思考强度滑条——早期版本往 React 管理的节点里插入 `<img>`
 并定期重扫，切换模型或菜单重渲染时会破坏 React 协调，可能表现为模型选择器黑屏/卡死。
@@ -179,12 +182,54 @@ DeepSeek V4/Flash 与 StepFun Step 5 / 3.7 / 3.5 / router 都是推理模型，�
   `loopbackSecurity.js` 的白名单放行，并回显 CORS 头供滑条页面使用。
 - 滑条插件读取 `/plugin/effort/levels` 后按模型渲染分档点，拖动/按键时 POST
   新档位；不再切换模型，也不再需要档位副本。
+- Claude、Gemini 与第三方模型统一使用同一套 Codex 滑动条主题：轨道、圆钮、
+  颜色、星尘/能量动效和交互状态保持一致，不再为 Claude 切换独立配色。
 - 旧版本生成过 `Name (low)` 之类的副本，升级后运行一次
   `node scripts\cleanup-effort-variants.mjs`（关闭 Antigravity）即可清掉；
   残留副本虽不会出现在列表中，但保留在配置里没有意义。
 
 调试：设 `AG_PATCH_TRACE=1` 启动 Antigravity，会在插件目录 `.trace.log` 记录
 每回合命中的滑条覆盖值，以及最终发给上游的 `reasoning_effort` / `thinking`。
+
+## 回复模型归属与模型选择器
+
+- Antigravity 每次回复下方都会在原生 Copy / Fork Conversation 操作栏旁显示**本次实际生效的模型名**
+  （覆盖内置 Google / Claude 模型、当前自定义模型及历史已删除自定义模型）。
+  第三方模型请求由代理在非流式响应和每个流式响应块中写入标准 `modelVersion` 字段，取值来自实际生效模型的
+  `displayName`（回退 `externalModelName` / `name`）；重试或 fallback 后显示 fallback 模型，而不是当前选择。
+  对思考模型，标签还会显示本次请求实际采用的档位，如 `Kimi K3.1 Pro (High)`、`Step-5 (XHigh)`；
+  `None` 表示关闭思考，`Default` 表示未向上游指定具体档位。档位取自最终翻译后的请求，支持会话滑条覆盖、
+  原生档位和 fallback 各自配置；旧记录不回填当前档位，切换滑条也不会改写已有回复。
+- 为让历史与内置回复也能正确归属，`responseAttribution.js` 合并四路映射：`response_attributions.json`
+  中的 SHA-256 指纹记录（最多 500 条）与代理缓存的原生目录（`nativeModels`）、已删除自定义模型历史（`customHistory`
+  及 `custom_model_identities.json`）、渲染进程 Redux/Fiber 实时模型表，以及内置枚举兜底表。**不保存提示词、
+  回复正文、思考正文、工具调用内容、密钥或 URL**；且会在 Redux 模型目录异步加载完成后自动刷新所有已渲染页脚。
+- 页脚标签通过现有操作行的属性与 CSS 渲染，不增删 React 子节点；同时写入 `role="group"` 与
+  `aria-label`，让屏幕阅读器也能读到模型名。CSS 伪元素文本对辅助技术隐藏，避免重复朗读。
+  Copy、Fork、反馈按钮和时间戳保持原生行为。
+- 模型选择器容器一出现就由微任务创建搜索框，不等模型列表文字异步加载；下一帧用
+  `requestAnimationFrame` 聚焦，避免原生菜单首项抢焦点。不再等待设置区注入的 150ms 防抖。
+  过滤、Escape、Enter 和 ArrowDown 行为保持不变。
+- 相关回归自检：`node scripts\test-response-attribution.mjs`。
+
+## 验证记录（2026-12-13，2.40.0）
+
+- 运行时 payload 78 文件；`app.asar` 7,984,915 字节，asar integrity 821 文件 0 bad，
+  两个 forwarder 与全部补丁标记齐全。
+- `test-model-icons.mjs`、`test-forwarder.mjs`、`test-thinking.mjs`、
+  `test-response-attribution.mjs`（18 项）与滑条 `test-shared-theme.cjs` 全部通过。
+- 实时加载当前会话全部已渲染回复后，UIA 检查到 6 个原生操作行，全部带模型名，
+  无裸 `Response actions`：4 个 `Gemini 4 Hydrogen (XHigh)`、2 个 `Step-5`；
+  Copy、反馈按钮和时间戳均保持原生行为。
+- 归属文件包含 28 个原生模型映射与 1 条已删除自定义模型历史；记录字段校验为
+  纯哈希/标签/时间戳元数据，不含提示词或回复正文。
+- 重启后实时归属记录已出现 41 条带思考档位的标签，最新为 `Step-5 (Max)`；同时
+  `customHistory` 保留不含档位的 `Step-5` / `Kimi K3.1 Pro` 基础名，说明档位来自本次
+  实际请求且不会污染历史模型名。
+- 本轮回复完成后，UIA 文本树在最新回复底部检测到可见 `Step-5 (Max)`；旧回复仍显示
+  `Step-5`，未随当前档位改写。
+- 真实菜单切换 Claude → Gemini → Step-5，滑条档位上限分别为 2 / 3 / 5（3 / 4 / 6 档），
+  几何尺寸一致，旧 Step-5 回复标签保持不变。
 
 ## 版本更新与自动修复（patch-guardian）
 

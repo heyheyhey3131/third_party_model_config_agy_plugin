@@ -37,6 +37,7 @@ exports.getProxyMetrics = getProxyMetrics;
 exports.stopCustomRequests = stopCustomRequests;
 exports.buildFallbackChain = buildFallbackChain;
 exports.runCustomModelRequest = runCustomModelRequest;
+exports.responseModelVersion = responseModelVersion;
 const http = __importStar(require("http"));
 const https = __importStar(require("https"));
 const crypto_1 = require("crypto");
@@ -59,6 +60,7 @@ const subagentRouting_1 = require("./subagentRouting");
 const subagentModels_1 = require("./subagentModels");
 const googlePoolFailover_1 = require("./googlePoolFailover");
 const reasoningReplay_1 = require("./reasoningReplay");
+const responseAttribution_1 = require("./responseAttribution");
 const circuits = new circuitBreaker_1.CircuitBreaker();
 const controllers = new Set();
 const counts = {
@@ -82,6 +84,13 @@ function stopCustomRequests() {
     reasoningReplay_1.reasoningReplayCache.clear();
 }
 class UpstreamError extends Error {
+    static timeout(kind) {
+        const message = kind === 'budget' ? 'Request retry budget exhausted.' :
+            kind === 'idle' ? 'Upstream idle timeout.' : 'Upstream request timeout.';
+        const error = new UpstreamError(message, 504, kind !== 'budget');
+        error.timeoutKind = kind;
+        return error;
+    }
     constructor(message, status = 502, retryable = true, retryAfter = 0, mayFallback = true, googleRateLimit) {
         super(message);
         this.status = status;
@@ -107,6 +116,55 @@ function clearRequestState(key) {
 }
 function envelope(value, cloud) {
     return cloud ? { response: value, traceId: '', metadata: {} } : value;
+}
+function responseModelVersion(model) {
+    return (0, responseAttribution_1.responseModelVersion)(model);
+}
+function responseReasoningEffort(payload, model, format, thinkingCapable, compactionEffort) {
+    if (!thinkingCapable)
+        return undefined;
+    if (compactionEffort !== undefined)
+        return compactionEffort;
+    if (format === 'openai') {
+        const direct = payload.reasoning_effort ?? payload.reasoning?.effort;
+        if (typeof direct === 'string' && direct.trim())
+            return direct.trim().toLowerCase();
+        if (payload.thinking?.type === 'disabled' || payload.reasoning?.enabled === false)
+            return 'none';
+    }
+    else if (format === 'google') {
+        const thinking = payload.generationConfig?.thinkingConfig;
+        if (typeof thinking?.thinkingLevel === 'string' && thinking.thinkingLevel.trim())
+            return thinking.thinkingLevel.trim().toLowerCase();
+        if (typeof thinking?.thinkingBudget === 'number') {
+            if (thinking.thinkingBudget === 0)
+                return 'none';
+            const inferred = (0, requestOptions_1.readNativeRequestEffort)({ generationConfig: { thinkingConfig: thinking } });
+            if (inferred)
+                return inferred;
+        }
+    }
+    else if (format === 'anthropic') {
+        if (payload.thinking?.type === 'disabled')
+            return 'none';
+        const budget = payload.thinking?.budget_tokens;
+        if (typeof budget === 'number') {
+            const inferred = (0, requestOptions_1.readNativeRequestEffort)({ generationConfig: { thinkingConfig: { thinkingBudget: budget } } });
+            if (inferred)
+                return inferred;
+        }
+    }
+    // No explicit provider parameter means the provider default was used. Keep
+    // that visible instead of guessing a concrete level the upstream did not report.
+    return typeof model.reasoningEffort === 'string' && model.reasoningEffort.trim()
+        ? model.reasoningEffort.trim().toLowerCase()
+        : 'default';
+}
+function withModelVersion(value, model) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return value;
+    const modelVersion = responseModelVersion(model);
+    return modelVersion ? { ...value, modelVersion } : value;
 }
 function validateToolArguments(value) {
     let parsed = value;
@@ -275,7 +333,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
     let upstreamOutput = false;
     const deadline = Date.now() + (primary.retryBudgetMs ?? Math.max(primary.timeout ?? 120000, 120000));
     let failure = new UpstreamError('No configured model is currently available.', 503);
+    const requestedPrimary = primary;
     let effectiveModel = primary;
+    let attributionSignals = { responseText: '', thinkingText: '', toolCallIds: [] };
     const diagnostic = (0, diagnostics_1.beginDiagnosticRequest)({
         model: primary.name,
         provider: primary.provider,
@@ -287,13 +347,16 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             throw new Error('Cancelled');
         prepared.context.modelName = effectiveModel.name;
         const routed = subagentRouting_1.subagentRouting.rewriteCandidate(candidate, prepared.context, resolveSubagent);
+        diagnostic.observeParts(routed?.content?.parts);
+        (0, responseAttribution_1.collectPartSignals)(routed?.content?.parts, attributionSignals);
         if (!res.headersSent)
             res.writeHead(200, {
                 'Content-Type': 'text/event-stream',
                 'Cache-Control': 'no-cache',
                 'X-Accel-Buffering': 'no',
             });
-        res.write(`data: ${JSON.stringify(envelope({ candidates: [routed] }, cloudEnvelope))}\n\n`);
+        const response = withModelVersion({ candidates: [routed] }, effectiveModel);
+        res.write(`data: ${JSON.stringify(envelope(response, cloudEnvelope))}\n\n`);
     };
     try {
         const chain = buildFallbackChain(primary, allModels);
@@ -302,7 +365,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             if (signal.aborted)
                 break;
             if (Date.now() >= deadline) {
-                failure = new UpstreamError('Request retry budget exhausted.', 504, false);
+                failure = UpstreamError.timeout('budget');
                 break;
             }
             // Include transport configuration so editing a broken endpoint does not retain its open circuit.
@@ -346,14 +409,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 let accountLease;
                 let totalTimer;
                 let headerLatencyMs;
+                let timeoutFailure;
                 const abort = () => request?.destroy(new Error('Cancelled'));
                 try {
                     if (signal.aborted)
                         break;
-                    const remaining = deadline - Date.now();
-                    if (remaining <= 0)
-                        throw new UpstreamError('Request retry budget exhausted.', 504, false);
+                    if (Date.now() >= deadline)
+                        throw UpstreamError.timeout('budget');
                     effectiveModel = model;
+                    attributionSignals = { responseText: '', thinkingText: '', toolCallIds: [] };
                     diagnostic.resetUsage();
                     const format = (0, providers_1.resolveApiFormat)(model.provider, model.apiFormat);
                     const externalName = model.externalModelName || model.name.replace(/^models\//, '');
@@ -402,8 +466,14 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     ? { reasoningEffort: requestEffort }
                                     : {})
                             : {};
-                        const effectiveModel = { ...model, ...(outputBudget ? { maxOutputTokens: outputBudget } : {}), ...effortOverride };
-                        payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey), effectiveModel, format, isStream, compactionEffort);
+                        const requestModel = { ...model, ...(outputBudget ? { maxOutputTokens: outputBudget } : {}), ...effortOverride };
+                        payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey), requestModel, format, isStream, compactionEffort);
+                        // Attribute the response to the exact model/effort sent upstream,
+                        // including per-conversation overrides and fallback providers.
+                        effectiveModel = {
+                            ...requestModel,
+                            responseReasoningEffort: responseReasoningEffort(payload, requestModel, format, thinkingCapable, compactionEffort),
+                        };
                         if (process.env.AG_PATCH_TRACE) {
                             try {
                                 const tracePath = require('path').join(require('os').homedir(), '.gemini', 'config', 'plugins', 'third-party-model-patch', '.trace.log');
@@ -462,13 +532,23 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     catch (error) {
                         throw new UpstreamError(`Invalid model configuration: ${error.message}`, 400, false, 0, false);
                     }
-                    counts.upstreamAttempts += 1;
                     const upstreamStartedAt = Date.now();
+                    const remaining = deadline - upstreamStartedAt;
+                    if (remaining <= 0)
+                        throw UpstreamError.timeout('budget');
+                    counts.upstreamAttempts += 1;
+                    diagnostic.startAttempt();
                     const upstream = await new Promise((resolve, reject) => {
                         request = (url.protocol === 'https:' ? https : http).request(url, { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized }, resolve);
                         request.once('error', reject);
-                        request.setTimeout(model.idleTimeout ?? 30000, () => request?.destroy(new UpstreamError('Upstream idle timeout.', 504)));
-                        totalTimer = setTimeout(() => request?.destroy(new UpstreamError('Upstream request timeout.', 504)), Math.min(model.timeout ?? 120000, remaining));
+                        // After headers, the response iterator can report only ECONNRESET.
+                        const expire = (kind) => {
+                            timeoutFailure ??= UpstreamError.timeout(kind);
+                            request.destroy(timeoutFailure);
+                        };
+                        request.setTimeout(model.idleTimeout ?? 30000, () => expire('idle'));
+                        const timeout = model.timeout ?? 120000;
+                        totalTimer = setTimeout(() => expire(remaining < timeout ? 'budget' : 'total'), Math.min(timeout, remaining));
                         signal.addEventListener('abort', abort, { once: true });
                         request.end(JSON.stringify(payload));
                     });
@@ -659,8 +739,19 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         else {
                             prepared.context.modelName = effectiveModel.name;
                             const routed = subagentRouting_1.subagentRouting.rewriteResponse(mapped, prepared.context, resolveSubagent);
+                            for (const candidate of routed?.candidates || []) {
+                                diagnostic.observeParts(candidate?.content?.parts);
+                                (0, responseAttribution_1.collectPartSignals)(candidate?.content?.parts, attributionSignals);
+                            }
+                            if (kind !== 'generation-test')
+                                (0, responseAttribution_1.recordAttribution)({
+                                    primaryName: requestedPrimary.name,
+                                    effectiveModel,
+                                    ...attributionSignals,
+                                    timestamp: Date.now(),
+                                });
                             res.writeHead(200, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify(envelope(routed, cloudEnvelope)));
+                            res.end(JSON.stringify(envelope(withModelVersion(routed, effectiveModel), cloudEnvelope)));
                         }
                     }
                     // Do not retain partial, failed, cancelled, or retried output. This cache
@@ -670,6 +761,13 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             { text: replayReasoning, thought: true },
                             ...replayCalls,
                         ]);
+                    if (isStream && kind !== 'generation-test')
+                        (0, responseAttribution_1.recordAttribution)({
+                            primaryName: requestedPrimary.name,
+                            effectiveModel,
+                            ...attributionSignals,
+                            timestamp: Date.now(),
+                        });
                     circuits.succeed(circuitKey);
                     completed = true;
                     accountLease?.release({ status, latencyMs: headerLatencyMs });
@@ -678,7 +776,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     return;
                 }
                 catch (error) {
-                    failure = asUpstreamError(error);
+                    failure = timeoutFailure || asUpstreamError(error);
                     accountLease?.release({
                         status: failure.status,
                         retryAfterMs: failure.googleRateLimit
@@ -701,14 +799,16 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         counts.accountSwitches += 1;
                         continue;
                     }
-                    if (failure.retryable && attempt < retries && Date.now() < deadline) {
+                    const backoff = failure.retryAfter || 500 * 2 ** attempt;
+                    // Do not sleep away the entire budget or retry before Retry-After.
+                    if (failure.retryable && attempt < retries && backoff < deadline - Date.now()) {
                         counts.retries += 1;
                         // Tear down the old attempt before waiting; timeout and error cannot each schedule a retry.
                         request?.destroy();
                         if (totalTimer)
                             clearTimeout(totalTimer);
                         signal.removeEventListener('abort', abort);
-                        await delay(Math.min(failure.retryAfter || 500 * 2 ** attempt, Math.max(1, deadline - Date.now())), signal);
+                        await delay(backoff, signal);
                     }
                     else {
                         modelFailed = true;
@@ -755,6 +855,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
         diagnostic.finish({
             outcome: signal.aborted ? 'cancelled' : completed ? 'succeeded' : 'failed',
             status: signal.aborted ? undefined : completed ? 200 : failure.status,
+            timeoutKind: !signal.aborted && !completed ? failure.timeoutKind : undefined,
             model: effectiveModel.name,
             provider: effectiveModel.provider,
         });

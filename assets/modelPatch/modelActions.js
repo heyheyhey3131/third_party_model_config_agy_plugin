@@ -35,10 +35,23 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createModelActions = createModelActions;
 const diagnostics_1 = require("./diagnostics");
+const fs = __importStar(require("node:fs"));
 const path = __importStar(require("node:path"));
 const modelIdentity_1 = require("./modelIdentity");
 const modelUtils_1 = require("./proxy/modelUtils");
 const chatContext_1 = require("./chatContext");
+const responseAttribution_1 = require("./proxy/responseAttribution");
+function readHistoricalAssignments(directory) {
+    try {
+        const raw = JSON.parse(fs.readFileSync(path.join(directory, 'custom_model_identities.json'), 'utf8'));
+        return raw?.assignments && typeof raw.assignments === 'object' && !Array.isArray(raw.assignments)
+            ? raw.assignments
+            : {};
+    }
+    catch {
+        return {};
+    }
+}
 function createModelActions(manager) {
     return {
         'storage:get-custom-models': () => {
@@ -115,6 +128,19 @@ function createModelActions(manager) {
         'storage:get-diagnostics': diagnostics_1.getDiagnostics,
         'storage:clear-diagnostics': diagnostics_1.clearDiagnostics,
         'storage:get-chat-context-usage': (payload) => (0, chatContext_1.getContextInformation)(payload, path.dirname(manager.store.filename), manager.store.list()),
+        'storage:get-response-attributions': () => {
+            const directory = path.dirname(manager.store.filename);
+            const models = manager.store.list();
+            const historicalAssignments = readHistoricalAssignments(directory);
+            let identities = [];
+            try {
+                identities = (0, modelIdentity_1.allocateModelIdentities)(directory, models);
+            }
+            catch {
+                identities = [];
+            }
+            return (0, responseAttribution_1.getResponseAttributionsSnapshot)(models, identities, directory, historicalAssignments);
+        },
     };
 }
 //# sourceMappingURL=modelActions.js.map

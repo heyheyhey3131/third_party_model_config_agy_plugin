@@ -331,6 +331,38 @@ function applyEdits(text, edits, relPath) {
   return out;
 }
 
+/**
+ * Locate the start of an appended preload blob.
+ *
+ * The marker is inside the blob, not at its first byte. Older refresh logic
+ * mistakenly used the marker offset as the splice point, leaving repeated
+ * `;/* ` prefixes behind. Walk back over those legacy prefixes so a refresh
+ * replaces the entire appended region and remains byte-idempotent.
+ */
+function appendedBlobStart(text, blob) {
+  const markerIndex = text.indexOf(MARKER);
+  if (markerIndex < 0) return -1;
+  const blobMarkerOffset = blob.indexOf(MARKER);
+  if (blobMarkerOffset < 0) throw new Error('appendFile does not contain the model-patch marker');
+  let start = markerIndex - blobMarkerOffset;
+  const legacyPrefix = ';/* \n\n';
+  while (start > 0) {
+    const before = text.slice(0, start);
+    if (before.endsWith(legacyPrefix)) {
+      start -= legacyPrefix.length;
+      continue;
+    }
+    // When prefixes overlap the blob's leading newlines, the text before the
+    // blob ends with only the `;/* ` half of the legacy prefix.
+    if (before.endsWith(';/* ') && blob.startsWith('\n\n')) {
+      start -= 4;
+      continue;
+    }
+    break;
+  }
+  return start;
+}
+
 // --------------------------------------------------------------- modes ----
 function readArchive() {
   if (!fs.existsSync(ASAR)) fail(`app.asar not found: ${ASAR}`, 1);
@@ -496,7 +528,20 @@ function computeOverride(archive, patches) {
       throw err;
     }
     const text = readEntry(archive, entry).toString('utf8');
-    if (text.includes(MARKER)) { skipped.push(rel); continue; }
+    const markerIndex = text.indexOf(MARKER);
+    if (markerIndex >= 0) {
+      if (!spec.appendFile) { skipped.push(rel); continue; }
+      // The preload blob is appended at the end of the vendor file. Refresh it
+      // in place when the plugin asset changes instead of treating the marker as
+      // proof that the embedded copy is current.
+      const blob = fs.readFileSync(path.join(ASSETS_DIR, spec.appendFile), 'utf8');
+      const appendStart = appendedBlobStart(text, blob);
+      const next = text.slice(0, appendStart) + blob;
+      if (next === text) { skipped.push(rel); continue; }
+      override.set(rel, Buffer.from(next, 'utf8'));
+      report.push(`${rel}: refresh append ${spec.appendFile}`);
+      continue;
+    }
     let out = applyEdits(text, spec.edits, rel);
     if (spec.appendFile) {
       const blob = fs.readFileSync(path.join(ASSETS_DIR, spec.appendFile));
@@ -567,14 +612,20 @@ function cmdApply() {
     return cur !== null && Buffer.compare(cur, Buffer.from(forwarderStub(rel), 'utf8')) === 0;
   });
   let allMarkers = true;
-  for (const rel of Object.keys(patches.files)) {
+  let appendFilesCurrent = true;
+  for (const [rel, spec] of Object.entries(patches.files)) {
     const text = readText(archive, rel);
     if (text === undefined || !text.includes(MARKER)) allMarkers = false;
+    if (spec.appendFile) {
+      const blob = fs.readFileSync(path.join(ASSETS_DIR, spec.appendFile), 'utf8');
+      const appendStart = text ? appendedBlobStart(text, blob) : -1;
+      if (appendStart < 0 || text.slice(appendStart) !== blob) appendFilesCurrent = false;
+    }
   }
   const asarSlim = ![...files.keys()].some(
     (p) => p.startsWith('dist/modelPatch/') && !entries.some((rel) => p === 'dist/modelPatch/' + rel),
   );
-  if (forwardersCurrent && allMarkers && asarSlim && !payloadMissing) {
+  if (!FORCE && forwardersCurrent && allMarkers && appendFilesCurrent && asarSlim && !payloadMissing) {
     log(`[model-patch] already applied (version ${version}); forwarder mode, payload served from the plugin. Nothing to do.`);
     return 0;
   }

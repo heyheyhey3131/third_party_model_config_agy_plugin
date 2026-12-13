@@ -20,6 +20,7 @@ function beginDiagnosticRequest(input) {
     const timestamp = Date.now();
     const requestEpoch = epoch;
     const usage = {};
+    const timing = { attempts: 0 };
     let finished = false;
     active += 1;
     const update = (key, value) => {
@@ -28,6 +29,22 @@ function beginDiagnosticRequest(input) {
             usage[key] = Math.max(usage[key] ?? 0, measured);
     };
     return {
+        startAttempt() {
+            timing.attempts++;
+        },
+        observeParts(parts) {
+            if (finished || !Array.isArray(parts) || timing.firstVisibleMs !== undefined)
+                return;
+            for (const part of parts) {
+                if (!part?.text && !part?.functionCall)
+                    continue;
+                timing.firstOutputMs ??= Math.max(0, Date.now() - timestamp);
+                if (!part.thought) {
+                    timing.firstVisibleMs = Math.max(0, Date.now() - timestamp);
+                    break;
+                }
+            }
+        },
         /** Usage belongs to the final attempted provider/model, not a sum of retry billing. */
         resetUsage() {
             if (finished)
@@ -45,7 +62,7 @@ function beginDiagnosticRequest(input) {
                 const u = object(data.usage);
                 update('inputTokens', u.prompt_tokens);
                 update('outputTokens', u.completion_tokens);
-                update('cachedTokens', object(u.prompt_tokens_details).cached_tokens);
+                update('cachedTokens', object(u.prompt_tokens_details).cached_tokens ?? u.cached_tokens ?? u.prompt_cache_hit_tokens);
             }
             else if (format === 'anthropic') {
                 const u = object(data.usage || object(data.message).usage);
@@ -80,6 +97,8 @@ function beginDiagnosticRequest(input) {
                 outcome: result.outcome,
                 ...(status !== undefined && status >= 100 && status <= 599 ? { status } : {}),
                 latencyMs: Math.max(0, Date.now() - timestamp),
+                ...timing,
+                ...(['idle', 'total', 'budget'].includes(result.timeoutKind) ? { timeoutKind: result.timeoutKind } : {}),
                 ...usage,
             });
             requests.length = Math.min(requests.length, MAX_REQUESTS);

@@ -10,16 +10,18 @@ third-party model patch (modelPatch) runtime, adapted from:
 
 The modelPatch runtime under assets/modelPatch/ is derived from that
 project's desktop addon. The forwarder-based packaging, the plugin
-manifest/skill, the re-apply tooling (scripts/apply-model-patch.mjs), and
-the thinking-level support are additions/modifications by this project's
-contributors, also under the Apache License, Version 2.0.
+manifest/skill, the re-apply tooling (scripts/apply-model-patch.mjs), the
+thinking-level support, universal response model attribution (hashed metadata and native
+footer labels), immediate model-picker search, and the unified Codex slider theme
+are additions/modifications by this project's contributors, also under the
+Apache License, Version 2.0.
 
 Model selector brand icons under assets/modelPatch/icons/ are based on
-Simple Icons (https://simpleicons.org/, CC0 1.0 Universal), except openai.svg
-and claude.svg, which are the assets used by Antigravity's native picker, and
-the project-drawn gemini.svg, stepfun.svg, glm.svg and generic.svg marks. All
-provider names and marks remain trademarks of their respective owners and
-are used only to identify the corresponding model provider.
+Simple Icons (https://simpleicons.org/, CC0 1.0 Universal) and LobeHub Icons
+(@lobehub/icons-static-svg, MIT), except openai.svg, which is the asset used by
+Antigravity's native picker, and the project-drawn stepfun.svg and generic.svg
+marks. All provider names and marks remain trademarks of their respective owners
+and are used only to identify the corresponding model provider.
 
 Google Antigravity is a product of Google LLC. This project is an
 unofficial, community-maintained integration and is not affiliated with

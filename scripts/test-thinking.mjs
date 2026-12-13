@@ -88,6 +88,33 @@ check('deepseek thinking drops sampling controls',
 // Step 5 Preview accepts low/medium/high and gets no DeepSeek-only toggle
 const step = requestOptions.applyRequestOptions(base, { ...models[2], reasoningEffort: 'medium' }, 'openai', false, undefined);
 check('stepfun reasoning_effort medium', step.reasoning_effort === 'medium' && step.thinking === undefined);
+// Kimi Coding owns fixed sampling values; sending temperature=0.7 causes HTTP 400.
+const kimiModel = {
+  name: 'models/kimi/k3.1-pro',
+  provider: 'kimi',
+  apiUrl: 'https://api.kimi.com/coding/v1',
+  externalModelName: 'k3.1-pro',
+  reasoningEffort: 'high',
+};
+const kimi = requestOptions.applyRequestOptions({
+  ...base,
+  model: 'k3.1-pro',
+  temperature: 0.7,
+  top_p: 0.8,
+  n: 2,
+  presence_penalty: 0.2,
+  frequency_penalty: 0.2,
+}, kimiModel, 'openai', false, undefined);
+check('kimi coding drops fixed sampling controls',
+  kimi.temperature === undefined && kimi.top_p === undefined && kimi.n === undefined &&
+  kimi.presence_penalty === undefined && kimi.frequency_penalty === undefined);
+check('kimi coding keeps reasoning_effort', kimi.reasoning_effort === 'high');
+const kimiDefault = requestOptions.applyRequestOptions({ ...base, temperature: 0.7 },
+  { ...kimiModel, reasoningEffort: 'default' }, 'openai', false, undefined);
+check('kimi coding default effort still drops temperature', kimiDefault.temperature === undefined);
+const nonKimi = requestOptions.applyRequestOptions({ ...base, temperature: 0.7 },
+  { ...models[2], reasoningEffort: 'medium' }, 'openai', false, undefined);
+check('non-kimi provider keeps temperature', nonKimi.temperature === 0.7);
 // google format must not receive reasoning_effort
 const google = requestOptions.applyRequestOptions({ contents: [] }, { ...models[0], reasoningEffort: 'high', apiFormat: 'google' }, 'google', false, undefined);
 check('google format untouched by reasoningEffort', google.reasoning_effort === undefined);

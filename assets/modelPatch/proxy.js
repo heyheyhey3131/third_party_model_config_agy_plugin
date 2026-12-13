@@ -99,6 +99,7 @@ const nativeSubagentResponse_1 = require("./proxy/nativeSubagentResponse");
 const googlePoolFailover_1 = require("./proxy/googlePoolFailover");
 const reasoningLevels_1 = require("./proxy/reasoningLevels");
 const effortOverrides_1 = require("./proxy/effortOverrides");
+const responseAttribution_1 = require("./proxy/responseAttribution");
 let languageServerPortResolver;
 let languageServerRoutingEnabled = false;
 /** Registered by the desktop with its own live language-server port getter. */
@@ -245,6 +246,7 @@ function getAdvertisedModelCapabilities(model) {
 }
 /** Configuration files whose leftover backup has already been looked at in this process. */
 const checkedConfigBackups = new Set();
+let lastModelLoadSummary;
 // ─── Model Loading ────────────────────────────────────────────────────────
 function loadCustomModels() {
     const filePath = getCustomModelsPath();
@@ -392,9 +394,10 @@ function loadCustomModels() {
                 electron_log_1.default.warn(`[Proxy] Skipping invalid model at index ${i}: ${validation.error}`);
             }
         }
-        if (validModels.length < decrypted.length) {
-            electron_log_1.default.info(`[Proxy] Loaded ${validModels.length}/${decrypted.length} valid models (${decrypted.length - validModels.length} skipped)`);
-        }
+        const summary = `[Proxy] Loaded ${validModels.length}/${decrypted.length} valid models (${decrypted.length - validModels.length} skipped)`;
+        if (validModels.length < decrypted.length && summary !== lastModelLoadSummary)
+            electron_log_1.default.info(summary);
+        lastModelLoadSummary = summary;
         return validModels;
     }
     catch (e) {
@@ -446,6 +449,9 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl) {
         // Log the reason: otherwise a missing native list only shows up as a picker with saved models.
         if (failure) {
             electron_log_1.default.warn(`[Proxy] Native model catalog unavailable from ${parsedUrl.host} (${failure}); listing saved models only.`);
+        }
+        else if (catalog && typeof catalog === 'object') {
+            responseAttribution_1.recordNativeCatalog(catalog);
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(customCloudCodeCatalog(catalog)));
@@ -781,10 +787,10 @@ function downloadFileContent(url, authHeader) {
     });
 }
 // ─── Custom Model Request Handler ─────────────────────────────────────────
-function handleCustomModelRequest(res, model, body, isStream, cloudEnvelope = true) {
+function handleCustomModelRequest(res, model, body, isStream, customModels, cloudEnvelope = true) {
     if (res.destroyed || res.writableEnded || rejectDuringShutdown(res))
         return;
-    void (0, customRequest_1.runCustomModelRequest)(res, model, body, isStream, loadCustomModels(), cloudEnvelope);
+    void (0, customRequest_1.runCustomModelRequest)(res, model, body, isStream, customModels, cloudEnvelope);
 }
 function readVarint(buf, offset) {
     let result = 0;
@@ -1372,7 +1378,7 @@ function handleRequest(req, res) {
                         const isStream = req.url.includes('streamGenerateContent') || req.url.includes('alt=sse');
                         // Resolve fileData URIs then route to translator
                         resolveFileData(prepared.body, req.headers, res).then(() => {
-                            handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStream);
+                            handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStream, customModels);
                         });
                         return;
                     }
@@ -1429,7 +1435,7 @@ function handleRequest(req, res) {
                     : matchCustomModel(customModels, matchedModelName);
                 if (matchedCustomModel) {
                     resolveFileData(prepared.body, req.headers, res).then(() => {
-                        handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStandardStream, false);
+                        handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStandardStream, customModels, false);
                     });
                     return;
                 }
@@ -1472,8 +1478,9 @@ async function startProxy(options = {}) {
     serviceDataDirectory = options.dataDirectory ? path.resolve(options.dataDirectory) : undefined;
     languageServerRoutingEnabled = options.allowLanguageServerRouting !== false;
     shutdownGraceMs = options.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS;
-    (0, effortOverrides_1.configure)(serviceDataDirectory ||
-        path.join(require('electron').app.getPath('home'), '.gemini', 'antigravity'));
+    const dataDir = serviceDataDirectory || path.join(require('electron').app.getPath('home'), '.gemini', 'antigravity');
+    (0, effortOverrides_1.configure)(dataDir);
+    (0, responseAttribution_1.configure)(dataDir);
     cloudCodeRouting = options.ideCloudCodeRouting ? new cloudCodeRouting_1.CloudCodeRouting() : undefined;
     const requiredPort = options.port ?? (0, listen_1.getRequiredProxyPort)(require('electron').app.getAppPath());
     const newServer = http.createServer((req, res) => {

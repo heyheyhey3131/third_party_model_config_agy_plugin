@@ -28,7 +28,7 @@ description: 管理 Antigravity 第三方模型补丁（modelPatch）：检查�
 
 | 部分 | asar 内路径 | 插件资产 |
 | --- | --- | --- |
-| 运行时（59 文件） | 不进 asar，运行时从插件加载 | `assets/modelPatch/**` |
+| 运行时（78 文件） | 不进 asar，运行时从插件加载 | `assets/modelPatch/**` |
 | 转发入口 | `dist/modelPatch/desktop.js`、`dist/modelPatch/proxy.js` | 由 apply 生成的 forwarder |
 | 主进程编辑 | `dist/main.js` 插入 desktop 安装 | `assets/patches.json` |
 | LS 编辑 | `dist/languageServer.js` 启动代理 + 改写端点 flag | `assets/patches.json` |
@@ -71,13 +71,14 @@ node scripts/apply-model-patch.mjs --apply
 ```
 
 `--apply` 流程：读取当前 `app.asar` → 若已应用（forwarder 为最新、标记齐全、
-asar 内无残留 payload）则幂等退出 → 计算改动（3 文件编辑 + 2 个 forwarder，
+asar 内无残留 payload）则幂等退出；即使标记已存在，也会刷新 preload 的 `appendFile` 内容 → 计算改动（3 文件编辑 + 2 个 forwarder，
 并移除旧 schema 遗留在 asar 内的 payload）→ 备份
 `app.asar.model-patch-<version>.bak` → 重建 asar（未改动文件保留原始字节并
 重算 integrity）→ 原子替换 → 写后自校验。预演用 `--dry-run`。
 
 只改 `assets/modelPatch/**`（运行时）不需要重建 asar：forwarder 在运行时从
-插件目录加载，重启 Antigravity 即生效。改了 forwarder 模板或锚点才需 `--apply`。
+插件目录加载，重启 Antigravity 即生效。改了 `assets/preload-inject.js`、forwarder
+模板或锚点才需 `--apply`。
 
 ## 4. Antigravity 更新后的标准流程
 
@@ -120,7 +121,7 @@ copy "…\resources\app.asar.model-patch-<version>.bak" "…\resources\app.asar"
   自有 span）。若复发，先确认 `assets/preload-inject.js` 内联滑条与
   `antigravity-codex-effort-slider/assets/sliderPatch/lib/client.js` 一致
   （`tools/sync-model-patch-embed.cjs`），再抓渲染器 console 的 removeChild 堆栈。
-- 模型图标：第三方模型**跟随实际提供商**——先按 `apiUrl` 主机（如 `api.deepseek.com` / `token-plan.maas.qianwenaiapi.com` / `api.stepfun.com`），再按 `provider`，最后才回退模型名；因此 Qwen 托管的 `deepseek-*` 显示千问图标。无法识别时用中性默认图标，无需配置。代理写入 `iconDetails` 走原生渲染；原生未透传时由桌面运行时用 `insertCSS` 注入纯样式表补位（只给已有图标位着色、触发器用 `::before`，不增删移动 DOM 节点、不注册 observer/定时器，因此不影响 React 协调与滑条）。图标缺失时先重启 Antigravity，再检查 `assets/modelPatch/icons/` 与 `assets/modelPatch/modelIcons.js`；自检：`node scripts/test-model-icons.mjs`。
+- 模型图标：第三方模型**严格跟随实际提供商**（不按模型名猜测）——先按 `apiUrl` 主机（如 `api.deepseek.com` / `api.kimi.com` / `api.moonshot.ai` / `token-plan.maas.qianwenaiapi.com` / `api.stepfun.com` / `openrouter.ai` / `api.siliconflow.cn`），再按 `provider` 字段，均未识别时回退中性默认图标（`generic.svg`）；因此 Moonshot 的 `Kimi K3.1 Pro` 显示 Moonshot 图标，阿里云托管的 `deepseek-*` 显示阿里云图标，Anthropic / Google / Z.AI 等均使用提供商自身图标。代理写入 `iconDetails` 走原生渲染；原生未透传时由桌面运行时用 `insertCSS` 注入纯样式表补位（只给已有图标位着色、触发器用 `::before`，不增删移动 DOM 节点、不注册 observer/定时器，因此不影响 React 协调与滑条）。图标缺失时先重启 Antigravity，再检查 `assets/modelPatch/icons/` 与 `assets/modelPatch/modelIcons.js`；自检：`node scripts/test-model-icons.mjs`。
 - 思考档位：DeepSeek V4/Flash、StepFun Step 5/3.7/3.5/router 已被识别为思考
   模型（`supportsThinking`）。档位按模型原生划分：DeepSeek
   `default/none/low/high/max`，StepFun `default/low/medium/high`，可用模型配置
@@ -128,6 +129,24 @@ copy "…\resources\app.asar.model-patch-<version>.bak" "…\resources\app.asar"
   `thinking` 开关，`none` 关闭思考，`default` 不发送参数）。设
   `AG_PATCH_TRACE=1` 启动可在插件 `.trace.log` 看到每回合命中的滑条覆盖值与
   最终发给上游的参数。自检：`node scripts/test-thinking.mjs`。
+- **回复模型归属**：Antigravity 每次回复下方都会在原生 Copy / Fork Conversation
+  操作栏旁显示实际生效模型（内置 Google / Claude、当前自定义模型及历史已删除自定义模型）。
+  第三方模型代理在非流式响应和每个流式响应块中写入 `modelVersion`，fallback 后显示真正
+  生成回复的模型及本次实际思考档位（如 `Step-5 (XHigh)`；`None` / `Default` 分别表示关闭思考 /
+  未指定具体档位）。档位取自最终上游请求，覆盖会话滑条与 fallback，不用当前选择改写历史回复。
+  归属元数据保存在
+  `~/.gemini/antigravity/response_attributions.json`（最多 500 条），只含 SHA-256
+  指纹、模型标签、公开原生枚举映射与时间戳，不保存提示词、回复正文、思考正文、
+  工具调用内容、密钥或 URL；前端同时读取 Redux/Fiber 实时模型表并在目录异步加载后自动刷新。
+  页脚只改现有操作行属性并用 CSS 渲染，不增删 React 子节点，同时写 `role="group"` /
+  `aria-label` 保证可访问性。自检：`node scripts/test-response-attribution.mjs`。
+- **模型选择器搜索**：识别到 `Select model` 触发器后，菜单容器一出现就由微任务
+  创建搜索框，不等模型列表文字异步加载；下一帧通过 `requestAnimationFrame`
+  聚焦，避免原生首项抢焦点。不再等待设置区注入的 150ms 防抖。过滤、Escape、Enter、
+  ArrowDown 行为保持不变。
+- **滑动条主题**：Claude、Gemini 与第三方模型统一使用 Codex 主题；修改
+  `antigravity-codex-effort-slider/assets/sliderPatch/lib/client.js` 后必须运行
+  `sync-model-patch-embed.cjs` 同步 `assets/preload-inject.js` 内联副本。
 - **模型列表里同一模型出现两遍**：旧版本会为每个档位复制一份模型条目。代理
   现在过滤掉所有 `copyFrom` 副本，每个模型只显示一行；配置里残留的旧副本可用
   `node scripts/cleanup-effort-variants.mjs`（关闭 Antigravity，先备份）清掉。

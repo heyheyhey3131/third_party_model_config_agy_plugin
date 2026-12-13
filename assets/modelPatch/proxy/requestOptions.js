@@ -210,20 +210,18 @@ function estimatePart(part) {
     }
     return { part: estimatedPart, images };
 }
-function estimateContextTokens(body) {
+function estimateGroupBytes(group) {
     let imageTokens = 0;
-    const estimatedBody = {
-        ...body,
-        contents: body.contents?.map((content) => ({
-            ...content,
-            parts: content.parts?.map((part) => {
-                const estimate = estimatePart(part);
-                imageTokens += estimate.images * ESTIMATED_IMAGE_TOKENS;
-                return estimate.part;
-            }),
-        })),
-    };
-    return Math.ceil(Buffer.byteLength(JSON.stringify(estimatedBody), 'utf8') / 3) + imageTokens;
+    const estimated = group.map((content) => ({
+        ...content,
+        parts: content.parts?.map((part) => {
+            const estimate = estimatePart(part);
+            imageTokens += estimate.images * ESTIMATED_IMAGE_TOKENS;
+            return estimate.part;
+        }),
+    }));
+    // The outer contents array already accounts for both brackets.
+    return Buffer.byteLength(JSON.stringify(estimated), 'utf8') - 2 + imageTokens * 3;
 }
 /** Approximate input budget. Drop whole oldest turns, never half a tool exchange. */
 function trimContext(body, contextWindow, maxOutputTokens = 0) {
@@ -237,19 +235,35 @@ function trimContext(body, contextWindow, maxOutputTokens = 0) {
             groups.push([]);
         groups[groups.length - 1].push(content);
     }
-    const result = { ...body, contents: groups.flat() };
-    while (estimateContextTokens(result) > budget && groups.length > 1) {
-        groups.shift();
-        result.contents = groups.flat();
+    // Count in bytes to preserve the original single rounding at three bytes/token.
+    // Walk backwards so an over-budget history is never reserialized per eviction.
+    let remaining = budget * 3 - Buffer.byteLength(JSON.stringify({ ...body, contents: [] }), 'utf8');
+    let first = groups.length;
+    while (first > 0) {
+        const bytes = estimateGroupBytes(groups[first - 1]) + (first < groups.length ? 1 : 0);
+        if (bytes > remaining)
+            break;
+        remaining -= bytes;
+        first--;
     }
-    if (estimateContextTokens(result) > budget)
+    if (remaining < 0 || (groups.length && first === groups.length))
         throw new Error('The latest turn, system instructions and tools exceed the configured contextWindow.');
-    return result;
+    return { ...body, contents: groups.slice(first).flat() };
 }
 function isDeepSeekModel(model) {
     return model.provider === 'deepseek' ||
         /deepseek/i.test(model.externalModelName || '') ||
         /deepseek/i.test(model.name || '');
+}
+/** Kimi Coding fixes sampling per model and rejects overrides with HTTP 400. */
+function isKimiCodingEndpoint(model) {
+    try {
+        const url = new URL(model.apiUrl || '');
+        return /^api\.kimi\.(?:com|ai)$/i.test(url.hostname) && /^\/coding(?:\/|$)/i.test(url.pathname);
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * Translate the saved reasoning level into an OpenAI-compatible request.
@@ -291,6 +305,15 @@ function applyRequestOptions(payload, model, format, stream, compactionEffort) {
             throw new Error(`extraBody cannot override ${key}`);
         result[key] = value;
     }
+    if (format === 'openai' && isKimiCodingEndpoint(model)) {
+        // K3.1 Pro accepts only temperature=1 and rejects the translator's
+        // default 0.7. Other Coding models likewise own their sampling values.
+        delete result.temperature;
+        delete result.top_p;
+        delete result.n;
+        delete result.presence_penalty;
+        delete result.frequency_penalty;
+    }
     if (format === 'google') {
         delete result.stream;
         const generation = { ...(result.generationConfig || {}) };
@@ -331,6 +354,6 @@ function parseRetryAfter(value, now = Date.now()) {
     if (!raw)
         return 0;
     const delay = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) * 1000 : Date.parse(raw) - now;
-    return Number.isFinite(delay) ? Math.max(0, Math.min(delay, 30000)) : 0;
+    return Number.isFinite(delay) ? Math.max(0, delay) : 0;
 }
 //# sourceMappingURL=requestOptions.js.map

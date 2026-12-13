@@ -5,8 +5,9 @@
  * Antigravity's native model selector renders `ClientModelConfig.iconDetails`
  * when it is present. The proxy adds those details to injected catalog entries;
  * desktop.js also installs a pure-CSS stylesheet so the selector keeps its icons
- * when a language-server build does not forward the field. Both paths use the
- * same 14px, full-bleed SVG marks as the native picker.
+ * when a language-server build does not forward the field. Rows fill the 14px
+ * `[data-icon]` slot, and the input trigger aligns its 12px mark inside the
+ * native 16px icon box (`padding-left: 6px`) to match built-in Google models.
  *
  * The stylesheet only paints existing elements (the selector's reserved
  * `[data-icon]` slot) and a `::before` pseudo-element on the trigger. It never
@@ -26,86 +27,138 @@ function loadIcon(file) {
     return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
 }
 const ICONS = Object.freeze({
-    claude: loadIcon("claude.svg"),
     openai: loadIcon("openai.svg"),
-    gemini: loadIcon("gemini.svg"),
+    anthropic: loadIcon("anthropic.svg"),
+    google: loadIcon("google.svg"),
+    openrouter: loadIcon("openrouter.svg"),
+    cloudflare: loadIcon("cloudflare.svg"),
+    together: loadIcon("together.svg"),
+    huggingface: loadIcon("huggingface.svg"),
+    sambanova: loadIcon("sambanova.svg"),
+    siliconflow: loadIcon("siliconflow.svg"),
+    novita: loadIcon("novita.svg"),
+    alibabacloud: loadIcon("alibabacloud.svg"),
     deepseek: loadIcon("deepseek.svg"),
-    qwen: loadIcon("qwen.svg"),
-    stepfun: loadIcon("stepfun.svg"),
-    kimi: loadIcon("kimi.svg"),
-    glm: loadIcon("glm.svg"),
-    minimax: loadIcon("minimax.svg"),
-    llama: loadIcon("llama.svg"),
+    moonshot: loadIcon("moonshot.svg"),
+    fireworks: loadIcon("fireworks.svg"),
+    groq: loadIcon("groq.svg"),
     mistral: loadIcon("mistral.svg"),
+    cerebras: loadIcon("cerebras.svg"),
+    nvidia: loadIcon("nvidia.svg"),
+    minimax: loadIcon("minimax.svg"),
+    opencode: loadIcon("opencode.svg"),
+    zai: loadIcon("zai.svg"),
+    xai: loadIcon("xai.svg"),
     ollama: loadIcon("ollama.svg"),
+    lmstudio: loadIcon("lmstudio.svg"),
+    vllm: loadIcon("vllm.svg"),
+    stepfun: loadIcon("stepfun.svg"),
+    bedrock: loadIcon("bedrock.svg"),
+    azure: loadIcon("azure.svg"),
+    perplexity: loadIcon("perplexity.svg"),
+    cohere: loadIcon("cohere.svg"),
     generic: loadIcon("generic.svg"),
 });
 const PROVIDER_FAMILY = {
-    anthropic: "claude",
     openai: "openai",
-    google: "gemini",
-    "google-cloudcode": "gemini",
-    gemini: "gemini",
+    anthropic: "anthropic",
+    google: "google",
+    "google-cloudcode": "google",
+    gemini: "google",
+    openrouter: "openrouter",
+    "workers-ai": "cloudflare",
+    cloudflare: "cloudflare",
+    together: "together",
+    huggingface: "huggingface",
+    sambanova: "sambanova",
+    siliconflow: "siliconflow",
+    siliconcloud: "siliconflow",
+    novita: "novita",
+    dashscope: "alibabacloud",
+    aliyun: "alibabacloud",
+    alibabacloud: "alibabacloud",
+    bailian: "alibabacloud",
+    qwen: "alibabacloud",
     deepseek: "deepseek",
-    qwen: "qwen",
-    dashscope: "qwen",
-    aliyun: "qwen",
+    kimi: "moonshot",
+    moonshot: "moonshot",
+    moonshotai: "moonshot",
+    fireworks: "fireworks",
+    groq: "groq",
+    mistral: "mistral",
+    codestral: "mistral",
+    cerebras: "cerebras",
+    nvidia: "nvidia",
+    minimax: "minimax",
+    opencode: "opencode",
+    zen: "opencode",
+    "opencode-go": "opencode",
+    zai: "zai",
+    zhipu: "zai",
+    glm: "zai",
+    xai: "xai",
+    ollama: "ollama",
+    lmstudio: "lmstudio",
+    vllm: "vllm",
     stepfun: "stepfun",
     step: "stepfun",
-    kimi: "kimi",
-    moonshot: "kimi",
-    glm: "glm",
-    zhipu: "glm",
-    zai: "glm",
-    minimax: "minimax",
-    meta: "llama",
-    llama: "llama",
-    mistral: "mistral",
-    ollama: "ollama",
+    bedrock: "bedrock",
+    azure: "azure",
+    perplexity: "perplexity",
+    cohere: "cohere",
 };
-const FAMILY_PATTERNS = [
-    ["claude", /claude|anthropic/i],
-    ["openai", /openai|chatgpt|gpt(?:[-_. ]?\d|\b)|codex|\bo[134](?:[-_. ]|$)/i],
-    ["deepseek", /deepseek/i],
-    ["qwen", /qwen|qianwen|tongyi/i],
-    ["stepfun", /stepfun|阶跃|(?:^|[/_. -])step[-_ ]?(?:\d|router)/i],
-    ["kimi", /kimi|moonshot/i],
-    ["glm", /\bglm[-_ ]?\d|chatglm|zhipu|z[-_. ]?ai\b/i],
-    ["minimax", /minimax|abab/i],
-    ["llama", /llama|meta[-_ ]?llama/i],
-    ["mistral", /mistral|mixtral|codestral|pixtral/i],
-    ["ollama", /ollama/i],
-    ["gemini", /gemini|gemma|google|palm/i],
-];
-// The serving provider wins over the model name: a DeepSeek-named model hosted on
-// Qwen's endpoint must show the Qwen mark. Resolve the API host first, then the
-// provider field, and only fall back to the model name when neither is known.
+// Resolve strictly by the serving provider: API endpoint host first, then the
+// configured provider field, otherwise fall back to the neutral generic mark
+// (never guess from the model name).
 const HOST_FAMILY = [
-    [/(^|\.)deepseek\.com$/i, "deepseek"],
-    [/(^|\.)stepfun\.com$/i, "stepfun"],
-    [/(^|\.)qianwen(?:ai)?api\.com$/i, "qwen"],
-    [/(^|\.)dashscope(?:-intl)?\.aliyuncs\.com$/i, "qwen"],
-    [/(^|\.)aliyuncs\.com$/i, "qwen"],
     [/(^|\.)openai\.com$/i, "openai"],
-    [/(^|\.)anthropic\.com$/i, "claude"],
-    [/generativelanguage\.googleapis\.com$/i, "gemini"],
-    [/aiplatform\.googleapis\.com$/i, "gemini"],
-    [/(^|\.)moonshot\.(?:cn|ai)$/i, "kimi"],
-    [/(^|\.)bigmodel\.cn$/i, "glm"],
-    [/(^|\.)zhipuai\.cn$/i, "glm"],
-    [/(^|\.)minimax(?:i)?\.(?:com|io)$/i, "minimax"],
+    [/(^|\.)anthropic\.com$/i, "anthropic"],
+    [/(^|\.)googleapis\.com$/i, "google"],
+    [/(^|\.)openrouter\.ai$/i, "openrouter"],
+    [/(^|\.)cloudflare\.com$/i, "cloudflare"],
+    [/(^|\.)together\.(?:ai|xyz)$/i, "together"],
+    [/(^|\.)huggingface\.co$/i, "huggingface"],
+    [/(^|\.)sambanova\.ai$/i, "sambanova"],
+    [/(^|\.)siliconflow\.(?:com|cn)$/i, "siliconflow"],
+    [/(^|\.)novita\.ai$/i, "novita"],
+    [/(^|\.)aliyuncs\.com$/i, "alibabacloud"],
+    [/(^|\.)aliyun\.com$/i, "alibabacloud"],
+    [/(^|\.)qianwen(?:ai)?api\.com$/i, "alibabacloud"],
+    [/(^|\.)deepseek\.com$/i, "deepseek"],
+    [/(^|\.)moonshot\.(?:cn|ai)$/i, "moonshot"],
+    [/(^|\.)kimi\.com$/i, "moonshot"],
+    [/(^|\.)fireworks\.ai$/i, "fireworks"],
+    [/(^|\.)groq\.com$/i, "groq"],
     [/(^|\.)mistral\.ai$/i, "mistral"],
+    [/(^|\.)cerebras\.ai$/i, "cerebras"],
+    [/(^|\.)nvidia\.com$/i, "nvidia"],
+    [/(^|\.)minimax(?:i)?\.(?:com|io|chat)$/i, "minimax"],
+    [/(^|\.)opencode\.ai$/i, "opencode"],
+    [/(^|\.)z\.ai$/i, "zai"],
+    [/(^|\.)bigmodel\.cn$/i, "zai"],
+    [/(^|\.)zhipuai\.cn$/i, "zai"],
+    [/(^|\.)x\.ai$/i, "xai"],
+    [/(^|\.)stepfun\.com$/i, "stepfun"],
+    [/^bedrock(?:-runtime)?\.[^.]+\.amazonaws\.com$/i, "bedrock"],
+    [/\.openai\.azure\.com$/i, "azure"],
+    [/\.services\.ai\.azure\.com$/i, "azure"],
+    [/\.cognitiveservices\.azure\.com$/i, "azure"],
+    [/(^|\.)perplexity\.ai$/i, "perplexity"],
+    [/(^|\.)cohere\.(?:com|ai)$/i, "cohere"],
 ];
 function hostFamily(apiUrl) {
     if (!apiUrl)
         return undefined;
-    let host;
+    let url;
     try {
-        host = new URL(String(apiUrl)).hostname;
+        url = new URL(String(apiUrl));
     }
     catch {
         return undefined;
     }
+    const host = url.hostname;
+    if ((host === "localhost" || host === "127.0.0.1" || host === "[::1]") && url.port === "11434")
+        return "ollama";
     for (const [pattern, family] of HOST_FAMILY) {
         if (pattern.test(host))
             return family;
@@ -116,16 +169,9 @@ function iconFamily(model) {
     const byHost = hostFamily(model?.apiUrl);
     if (byHost && ICONS[byHost])
         return byHost;
-    const provider = String(model?.provider || "").toLowerCase();
-    if (PROVIDER_FAMILY[provider])
+    const provider = String(model?.provider || "").trim().toLowerCase();
+    if (PROVIDER_FAMILY[provider] && ICONS[PROVIDER_FAMILY[provider]])
         return PROVIDER_FAMILY[provider];
-    const text = [model?.name, model?.displayName, model?.externalModelName, model?.description]
-        .filter(Boolean)
-        .join(" ");
-    for (const [family, pattern] of FAMILY_PATTERNS) {
-        if (pattern.test(text))
-            return family;
-    }
     return "generic";
 }
 function iconUri(model) {
@@ -164,9 +210,12 @@ function cssString(value) {
  *
  * The selector rows reserve an empty `[data-icon]` slot for the native icon, so
  * the stylesheet paints that slot instead of adding a child node. The trigger
- * has no slot; it gets a `::before` box, which is a pseudo-element and can
- * never appear in the child list React reconciles. Rows and triggers that
- * already show a native `model-selector-icon` are left alone.
+ * has no slot when native `iconDetails` is omitted; it gets a `16px` `::before`
+ * box (`background-size: 12px`, `padding-left: 6px`), which mirrors the built-in
+ * Google trigger geometry (`w-4 h-4` + inner mark padding + `gap-1`). Rows keep
+ * their native `[data-icon]` styling untouched, and triggers with a native
+ * `model-selector-icon` `<img>` get matching `16px` / `2px`-inset sizing so both
+ * render paths align identically without breaking React reconciliation.
  */
 function iconStylesheet(iconMap) {
     const entries = [...iconMap.entries()].sort((a, b) => a[0].length - b[0].length);
@@ -182,18 +231,30 @@ function iconStylesheet(iconMap) {
   background-size: contain;
   background-repeat: no-repeat;
 }`);
-        rules.push(`[data-testid="model-selector-trigger"][data-model-label="${value}"]:not(:has(> [data-icon]:first-child)):not(:has(> img[data-testid="model-selector-icon"])) {
+        rules.push(`[data-testid="model-selector-trigger"][data-model-label="${value}"]:not(:has(> [data-icon]:first-child)):not(:has(img[data-testid="model-selector-icon"])) {
   padding-left: 6px;
 }
-[data-testid="model-selector-trigger"][data-model-label="${value}"]:not(:has(> [data-icon]:first-child)):not(:has(> img[data-testid="model-selector-icon"]))::before {
+[data-testid="model-selector-trigger"][data-model-label="${value}"]:not(:has(> [data-icon]:first-child)):not(:has(img[data-testid="model-selector-icon"]))::before {
   content: "";
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
   background-image: url("${uri}");
   background-position: center;
-  background-size: contain;
+  background-size: 12px 12px;
   background-repeat: no-repeat;
+}
+[data-testid="model-selector-trigger"][data-model-label="${value}"]:has(img[data-testid="model-selector-icon"]) {
+  padding-left: 6px;
+}
+[data-testid="model-selector-trigger"][data-model-label="${value}"] img[data-testid="model-selector-icon"] {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  padding: 2px;
+  object-fit: contain;
 }`);
     }
     return rules.join("\n");

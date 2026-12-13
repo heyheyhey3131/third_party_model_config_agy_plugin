@@ -16,6 +16,14 @@ const electron_log_1 = __importDefault(require("electron-log"));
 const images_1 = require("./images");
 const utils_1 = require("./utils");
 const shared_1 = require("../shared");
+const crypto_1 = require("crypto");
+
+// Stabilize both the fingerprint and the actual wire arguments of reconstructed calls.
+function sortedArgumentKeys(_key, value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
+}
 // ─── REQUEST: Gemini → OpenAI ──────────────────────────────────────────────
 function mapUserContentParts(parts) {
     const content = [];
@@ -103,6 +111,27 @@ function mapGeminiToolsToOpenAI(geminiTools) {
 function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
     const messages = [];
     const historyCallIds = new Map();
+    const reservedIds = new Set();
+    const responseIds = new Set();
+    for (const item of geminiBody.contents || []) {
+        for (const part of item.parts || []) {
+            if (part.functionCall?.id)
+                reservedIds.add(part.functionCall.id);
+            if (part.functionResponse?.id)
+                responseIds.add(part.functionResponse.id);
+        }
+    }
+    let callIndex = 0;
+    const allocateId = (name, args) => {
+        // The ordinal spans the entire history, not just one parallel call group.
+        let id;
+        do {
+            const hash = (0, crypto_1.createHash)('sha256').update(JSON.stringify([name, callIndex++])).update(args);
+            id = 'call_' + hash.digest('hex').slice(0, 16);
+        } while (reservedIds.has(id) || shared_1.translatedToolCalls.has(id));
+        reservedIds.add(id);
+        return id;
+    };
     const pendingToolResponseContent = [];
     const flushToolResponseContent = () => {
         if (!pendingToolResponseContent.length)
@@ -129,23 +158,26 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                     const toolCalls = [];
                     for (const p of item.parts) {
                         if (p.functionCall) {
-                            const callId = p.functionCall.id || 'call_' + Math.random().toString(36).slice(2, 10);
-                            const ids = historyCallIds.get(p.functionCall.name) || [];
-                            ids.push(callId);
-                            historyCallIds.set(p.functionCall.name, ids);
-                            let originalName = p.functionCall.name;
-                            let originalArgs = p.functionCall.args;
-                            const translatedInfo = shared_1.translatedToolCalls.get(callId);
+                            const call = p.functionCall;
+                            let originalName = call.name;
+                            let originalArgs = call.args;
+                            const translatedInfo = call.id && shared_1.translatedToolCalls.get(call.id);
                             if (translatedInfo) {
                                 originalName = translatedInfo.originalName;
                                 originalArgs = { CommandLine: translatedInfo.cmd, Cwd: translatedInfo.cwd };
                             }
+                            const args = typeof originalArgs === 'string' ? originalArgs :
+                                JSON.stringify(originalArgs || {}, call.id ? undefined : sortedArgumentKeys);
+                            const callId = call.id || allocateId(call.name, args);
+                            const ids = historyCallIds.get(call.name) || [];
+                            ids.push({ id: callId, generated: !call.id });
+                            historyCallIds.set(call.name, ids);
                             toolCalls.push({
                                 id: callId,
                                 type: 'function',
                                 function: {
                                     name: originalName,
-                                    arguments: typeof originalArgs === 'string' ? originalArgs : JSON.stringify(originalArgs || {}),
+                                    arguments: args,
                                 },
                             });
                         }
@@ -174,12 +206,16 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                             const funcName = p.functionResponse.name || '';
                             const modelTCIds = shared_1.modelToolCallIds.get(stateKey) || {};
                             const ids = historyCallIds.get(funcName) || [];
-                            const toolCallId = p.functionResponse.id || ids.shift() || modelTCIds[funcName] || 'call_' + funcName;
-                            if (p.functionResponse.id) {
-                                const matched = ids.indexOf(p.functionResponse.id);
-                                if (matched >= 0)
-                                    ids.splice(matched, 1);
-                            }
+                            const responseId = p.functionResponse.id;
+                            // An anonymous result may precede a named sibling in a parallel batch.
+                            let matched = responseId ? ids.findIndex((entry) => entry.id === responseId) :
+                                ids.findIndex((entry) => !responseIds.has(entry.id));
+                            // Some clients keep an ID only on the response. Pair it with
+                            // the pending synthetic call, never an unrelated explicit ID.
+                            if (matched < 0)
+                                matched = responseId ? ids.findIndex((entry) => entry.generated) : 0;
+                            const pair = matched >= 0 ? ids.splice(matched, 1)[0] : undefined;
+                            const toolCallId = pair?.id || responseId || modelTCIds[funcName] || 'call_' + funcName;
                             const responseData = p.functionResponse.response;
                             let contentStr = '';
                             const translatedInfo = shared_1.translatedToolCalls.get(toolCallId);

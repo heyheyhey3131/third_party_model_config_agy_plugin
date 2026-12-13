@@ -26,14 +26,14 @@ const svgOf = (uri) => {
   return svg;
 };
 
-check('Qwen-hosted DeepSeek model shows Qwen (provider wins)', () => {
+check('Qwen/DashScope-hosted DeepSeek model shows Alibaba Cloud (provider wins)', () => {
   const m = {
     name: 'models/custom/deepseek-v4.1-flash-1017',
     provider: 'custom',
     apiUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
   };
-  assert.equal(icons.iconFamily(m), 'qwen');
-  assert.match(svgOf(icons.iconUri(m)), /#615CED/);
+  assert.equal(icons.iconFamily(m), 'alibabacloud');
+  assert.match(svgOf(icons.iconUri(m)), /#FF6A00/);
 });
 check('official DeepSeek endpoint shows DeepSeek', () => {
   assert.equal(icons.iconFamily({
@@ -47,30 +47,76 @@ check('host wins over the provider field', () => {
     name: 'x',
     provider: 'deepseek',
     apiUrl: 'https://token-plan.maas.qianwenaiapi.com/',
-  }), 'qwen');
+  }), 'alibabacloud');
 });
 check('StepFun endpoint shows StepFun', () => {
   assert.match(svgOf(icons.iconUri({ name: 'models/custom/step-5', apiUrl: 'https://api.stepfun.com/step_plan/v1' })), /#00B96B/);
 });
-check('name fallback still works without an endpoint/provider', () => {
-  assert.equal(icons.iconFamily({ name: 'models/custom/qwen4-max' }), 'qwen');
-  assert.equal(icons.iconFamily({ name: 'models/custom/deepseek-v4-pro' }), 'deepseek');
+check('Kimi from Moonshot (api.kimi.com / moonshot.ai / provider kimi) shows Moonshot', () => {
+  assert.equal(icons.iconFamily({
+    name: 'models/kimi/k3.1-pro',
+    displayName: 'Kimi K3.1 Pro',
+    provider: 'kimi',
+    apiUrl: 'https://api.kimi.com/coding/v1/messages',
+  }), 'moonshot');
+  assert.equal(icons.iconFamily({
+    name: 'models/custom/kimi-k2',
+    provider: 'custom',
+    apiUrl: 'https://api.moonshot.ai/v1/chat/completions',
+  }), 'moonshot');
+  assert.equal(icons.iconFamily({
+    name: 'models/custom/k3.1-pro',
+    provider: 'kimi',
+    apiUrl: 'https://relay.example.com/v1',
+  }), 'moonshot');
+  assert.match(svgOf(icons.iconUri({ provider: 'moonshot' })), /#8E918F/);
+});
+check('Anthropic, Google, Z.AI use provider logos rather than model logos', () => {
+  assert.equal(icons.iconFamily({ name: 'models/custom/claude-sonnet', provider: 'anthropic', apiUrl: 'https://api.anthropic.com/v1/messages' }), 'anthropic');
+  assert.equal(icons.iconFamily({ name: 'models/custom/gemini-pro', provider: 'google', apiUrl: 'https://generativelanguage.googleapis.com/v1beta' }), 'google');
+  assert.equal(icons.iconFamily({ name: 'models/custom/glm-4.5', provider: 'zai', apiUrl: 'https://api.z.ai/api/anthropic/v1/messages' }), 'zai');
+  assert.equal(icons.iconFamily({ name: 'models/custom/glm-4.5', provider: 'custom', apiUrl: 'https://open.bigmodel.cn/api/paas/v4/chat/completions' }), 'zai');
+});
+check('aggregator and inference providers resolve to their provider icons', () => {
+  const cases = [
+    [{ provider: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1/chat/completions', externalModelName: 'anthropic/claude-sonnet-4' }, 'openrouter'],
+    [{ provider: 'siliconflow', apiUrl: 'https://api.siliconflow.cn/v1/chat/completions', externalModelName: 'deepseek-ai/DeepSeek-V3' }, 'siliconflow'],
+    [{ provider: 'groq', apiUrl: 'https://api.groq.com/openai/v1/chat/completions', externalModelName: 'llama-3.3-70b-versatile' }, 'groq'],
+    [{ provider: 'together', apiUrl: 'https://api.together.xyz/v1/chat/completions' }, 'together'],
+    [{ provider: 'fireworks', apiUrl: 'https://api.fireworks.ai/inference/v1/chat/completions' }, 'fireworks'],
+    [{ provider: 'novita', apiUrl: 'https://api.novita.ai/openai/v1/chat/completions' }, 'novita'],
+    [{ provider: 'huggingface', apiUrl: 'https://router.huggingface.co/v1/chat/completions' }, 'huggingface'],
+    [{ provider: 'sambanova', apiUrl: 'https://api.sambanova.ai/v1/chat/completions' }, 'sambanova'],
+    [{ provider: 'cerebras', apiUrl: 'https://api.cerebras.ai/v1/chat/completions' }, 'cerebras'],
+    [{ provider: 'nvidia', apiUrl: 'https://integrate.api.nvidia.com/v1/chat/completions' }, 'nvidia'],
+    [{ provider: 'workers-ai', apiUrl: 'https://api.cloudflare.com/client/v4/accounts/abc/ai/v1/chat/completions' }, 'cloudflare'],
+    [{ provider: 'xai', apiUrl: 'https://api.x.ai/v1/chat/completions' }, 'xai'],
+    [{ provider: 'opencode', apiUrl: 'https://opencode.ai/inference/openai/v1/chat/completions' }, 'opencode'],
+    [{ provider: 'lmstudio', apiUrl: 'http://localhost:1234/v1/chat/completions' }, 'lmstudio'],
+    [{ provider: 'vllm', apiUrl: 'http://localhost:8000/v1/chat/completions' }, 'vllm'],
+    [{ provider: 'custom', apiUrl: 'http://127.0.0.1:11434/v1/chat/completions' }, 'ollama'],
+  ];
+  for (const [model, expected] of cases) {
+    assert.equal(icons.iconFamily(model), expected, `${model.provider}@${model.apiUrl}`);
+    svgOf(icons.iconUri(model));
+  }
+});
+check('unknown/custom relay does NOT guess from model name and falls back to generic', () => {
+  assert.equal(icons.iconFamily({ name: 'models/custom/kimi-k3.1-pro', displayName: 'Kimi K3.1 Pro', provider: 'custom', apiUrl: 'https://my-relay.example.com/v1' }), 'generic');
+  assert.equal(icons.iconFamily({ name: 'models/custom/deepseek-v4-pro', provider: 'custom' }), 'generic');
+  assert.equal(icons.iconFamily({ name: 'models/custom/gpt-5.1' }), 'generic');
+  assert.match(svgOf(icons.iconUri({ name: 'models/custom/auto' })), /#8E918F/);
 });
 check('iconDetails is provider-aware', () => {
   const details = icons.iconDetails({
     name: 'models/custom/deepseek-v4.1-flash-1017',
     apiUrl: 'https://token-plan.maas.qianwenaiapi.com/',
   });
-  assert.match(svgOf(details.uri), /#615CED/);
+  assert.match(svgOf(details.uri), /#FF6A00/);
 });
-check('provider overrides a generic name', () => {
-  assert.match(svgOf(icons.iconUri({ name: 'models/custom/auto', provider: 'anthropic' })), /#D97757/);
-});
-check('OpenAI GPT detection', () => {
-  assert.match(svgOf(icons.iconUri({ name: 'models/custom/gpt-5.1' })), /#8E918F/);
-});
-check('unknown models get the generic mark', () => {
-  assert.match(svgOf(icons.iconUri({ name: 'models/custom/auto' })), /#8E918F/);
+check('provider overrides model name', () => {
+  assert.equal(icons.iconFamily({ name: 'models/custom/auto', provider: 'anthropic' }), 'anthropic');
+  assert.match(svgOf(icons.iconUri({ name: 'models/custom/auto', provider: 'anthropic' })), /#8E918F/);
 });
 
 const models = [
@@ -107,15 +153,18 @@ check('stylesheet fills the reserved row slot instead of adding a child', () => 
   assert.match(css, /background-image: url\("data:image\/svg\+xml;base64,/);
 });
 check('stylesheet decorates the trigger with a pseudo-element only', () => {
-  assert.match(css, /:not\(:has\(> img\[data-testid="model-selector-icon"\]\)\)::before/);
+  assert.match(css, /:not\(:has\(img\[data-testid="model-selector-icon"\]\)\)::before/);
   assert.match(css, /:not\(:has\(> \[data-icon\]:first-child\)\)/);
   assert.match(css, /content: ""/);
+  assert.match(css, /pointer-events: none/);
 });
-check('stylesheet uses the native 14px icon box and padding', () => {
-  assert.match(css, /flex: 0 0 14px/);
-  assert.match(css, /width: 14px/);
-  assert.match(css, /height: 14px/);
+check('stylesheet aligns trigger icon box and spacing with built-in Google models', () => {
+  assert.match(css, /flex: 0 0 16px/);
+  assert.match(css, /width: 16px/);
+  assert.match(css, /height: 16px/);
+  assert.match(css, /background-size: 12px 12px/);
   assert.match(css, /padding-left: 6px/);
+  assert.match(css, /padding: 2px/);
 });
 check('stylesheet escapes labels', () => {
   const escaped = icons.iconStylesheet(new Map([['a"b\\c', icons.iconUri(models[0])]]));
