@@ -101,7 +101,8 @@ function install(getLanguageServerPort) {
                 return;
             let css;
             try {
-                css = (0, modelIcons_1.iconStylesheet)((0, modelIcons_1.iconMap)((0, proxy_1.loadCustomModels)()));
+                const models = (0, proxy_1.loadCustomModels)();
+                css = (0, modelIcons_1.iconStylesheet)((0, modelIcons_1.iconMap)(models), (0, modelIcons_1.iconBaseMap)(models));
             }
             catch (error) {
                 console.error('[Model Patch] Could not build model icon stylesheet:', error);

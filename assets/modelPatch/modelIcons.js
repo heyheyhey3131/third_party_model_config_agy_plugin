@@ -17,8 +17,9 @@
  */
 const fs = require("node:fs");
 const path = require("node:path");
+const reasoningLevels_1 = require("./proxy/reasoningLevels");
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.iconStylesheet = exports.iconMap = exports.iconDetails = exports.iconUri = exports.iconFamily = void 0;
+exports.iconStylesheet = exports.iconBaseMap = exports.iconMap = exports.iconDetails = exports.iconUri = exports.iconFamily = void 0;
 const ICON_DIR = path.join(__dirname, "icons");
 function loadIcon(file) {
     const svg = fs.readFileSync(path.join(ICON_DIR, file), "utf8").trim();
@@ -180,8 +181,19 @@ function iconUri(model) {
 function iconDetails(model) {
     return { uri: iconUri(model) };
 }
-/** Exact selector labels, including the duplicate-name forms used by the catalog. */
-function iconMap(models = []) {
+const EFFORT_LABELS = {
+    default: "Default",
+    none: "None",
+    minimal: "Minimal",
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    xhigh: "XHigh",
+    max: "Max",
+};
+/** Exact selector labels, including duplicate names and the trigger's effort suffix. */
+function iconMap(models = [], options = {}) {
+    const includeEffort = options.includeEffort !== false;
     const map = new Map();
     for (const model of Array.isArray(models) ? models : []) {
         if (!model || model.copyFrom || model.enabled === false)
@@ -194,6 +206,13 @@ function iconMap(models = []) {
         if (shortName) {
             labels.push(`${base} (${shortName})`, `${base} (${shortName} #2)`, `${base} (${shortName} #3)`);
         }
+        if (includeEffort) {
+            for (const level of (0, reasoningLevels_1.levelsForModel)(model)) {
+                const effort = EFFORT_LABELS[level];
+                if (effort)
+                    labels.push(`${base} ${effort}`);
+            }
+        }
         const uri = iconUri(model);
         for (const label of labels) {
             if (!map.has(label))
@@ -201,6 +220,10 @@ function iconMap(models = []) {
         }
     }
     return map;
+}
+/** Only base labels: Antigravity 2.40 effort-group rows use data-model-base. */
+function iconBaseMap(models = []) {
+    return iconMap(models, { includeEffort: false });
 }
 function cssString(value) {
     return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -217,11 +240,12 @@ function cssString(value) {
  * `model-selector-icon` `<img>` get matching `16px` / `2px`-inset sizing so both
  * render paths align identically without breaking React reconciliation.
  */
-function iconStylesheet(iconMap) {
+function iconStylesheet(iconMap, rowIconMap = iconMap) {
     const entries = [...iconMap.entries()].sort((a, b) => a[0].length - b[0].length);
+    const rowEntries = rowIconMap === iconMap ? entries : [...rowIconMap.entries()].sort((a, b) => a[0].length - b[0].length);
     if (!entries.length)
         return "";
-    const rules = ["/* antigravity-model-patch: model-icons-v2 */"];
+    const rules = ["/* antigravity-model-patch: model-icons-v3 */"];
     for (const [label, uri] of entries) {
         const value = cssString(label);
         rules.push(`[data-testid="model-selector-item"][data-model-label="${value}"] > [data-icon]:first-child,
@@ -257,10 +281,22 @@ function iconStylesheet(iconMap) {
   object-fit: contain;
 }`);
     }
+    // Antigravity 2.40 replaced the single-model rows with effort groups. The
+    // reserved slot is now a grandchild of the row, keyed by data-model-base.
+    for (const [label, uri] of rowEntries) {
+        const value = cssString(label);
+        rules.push(`[data-testid="model-selector-effort-group-row"][data-model-base="${value}"] > span:first-child > [data-icon]:first-child {
+  background-image: url("${uri}");
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
+}`);
+    }
     return rules.join("\n");
 }
 exports.iconFamily = iconFamily;
 exports.iconUri = iconUri;
 exports.iconDetails = iconDetails;
 exports.iconMap = iconMap;
+exports.iconBaseMap = iconBaseMap;
 exports.iconStylesheet = iconStylesheet;

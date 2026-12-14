@@ -112,6 +112,7 @@ function mergeCloudCodeCatalog(upstream, entries) {
         const levels = cliThinkingLevels(entry);
         grouped[entry.slug] = {
             displayName: entry.mapEntry.displayName,
+            ...(entry.mapEntry.iconDetails ? { iconDetails: entry.mapEntry.iconDetails } : {}),
             supportedThinkingLevels: levels.map(([suffix, label]) => ({
                 thinkingSuffix: suffix,
                 thinkingDisplayName: label,

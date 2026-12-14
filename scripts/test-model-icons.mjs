@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const PLUGIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const icons = require(path.join(PLUGIN, 'assets', 'modelPatch', 'modelIcons.js'));
+const { mergeCloudCodeCatalog } = require(path.join(PLUGIN, 'assets', 'modelPatch', 'proxy', 'modelCatalog.js'));
 
 let failed = 0;
 const check = (label, fn) => {
@@ -114,6 +115,20 @@ check('iconDetails is provider-aware', () => {
   });
   assert.match(svgOf(details.uri), /#FF6A00/);
 });
+check('grouped catalog entries keep provider icon details', () => {
+  const uri = icons.iconUri({ provider: 'deepseek' });
+  const merged = mergeCloudCodeCatalog(
+    { models: { native: { displayName: 'Native', model: 'NATIVE' } } },
+    [{
+      slug: 'custom-test',
+      modelName: 'models/custom/test',
+      thinkingLevels: ['low', 'high'],
+      mapEntry: { displayName: 'Test model', iconDetails: { uri } },
+      listEntry: { name: 'models/custom-test', displayName: 'Test model' },
+    }],
+  );
+  assert.deepEqual(merged.groupedModels['custom-test'].iconDetails, { uri });
+});
 check('provider overrides model name', () => {
   assert.equal(icons.iconFamily({ name: 'models/custom/auto', provider: 'anthropic' }), 'anthropic');
   assert.match(svgOf(icons.iconUri({ name: 'models/custom/auto', provider: 'anthropic' })), /#8E918F/);
@@ -127,26 +142,37 @@ const models = [
   { name: 'models/custom/copy', displayName: 'copy', copyFrom: 'models/custom/step-5' },
 ];
 const map = icons.iconMap(models);
+const baseMap = icons.iconBaseMap(models);
 check('icon map includes visible display names', () => {
-  assert.equal(map.size, 12);
-  assert.ok(map.has('DeepSeek-V4-Pro'));
-  assert.ok(map.has('qwen4-max'));
-  assert.ok(map.has('step-5'));
+  assert.equal(baseMap.size, 12);
+  assert.ok(baseMap.has('DeepSeek-V4-Pro'));
+  assert.ok(baseMap.has('qwen4-max'));
+  assert.ok(baseMap.has('step-5'));
 });
 check('icon map includes duplicate-label forms', () => {
-  assert.ok(map.has('DeepSeek-V4-Pro (custom/deepseek-v4-pro)'));
-  assert.ok(map.has('DeepSeek-V4-Pro (custom/deepseek-v4-pro #2)'));
+  assert.ok(baseMap.has('DeepSeek-V4-Pro (custom/deepseek-v4-pro)'));
+  assert.ok(baseMap.has('DeepSeek-V4-Pro (custom/deepseek-v4-pro #2)'));
 });
 check('icon map skips disabled and effort copies', () => {
   assert.equal(map.has('disabled'), false);
   assert.equal(map.has('copy'), false);
 });
+check('icon map includes effort-suffixed trigger labels', () => {
+  assert.ok(map.has('DeepSeek-V4-Pro Max'));
+  assert.ok(map.has('step-5 XHigh'));
+  assert.ok(map.has('qwen4-max Default'));
+  assert.equal(baseMap.has('step-5 Max'), false);
+});
 
-const css = icons.iconStylesheet(map);
+const css = icons.iconStylesheet(map, baseMap);
 check('stylesheet targets rows, custom rows and the trigger', () => {
   assert.match(css, /model-selector-item/);
   assert.match(css, /model-selector-custom-item/);
   assert.match(css, /model-selector-trigger/);
+});
+check('stylesheet supports Antigravity 2.40 effort-group rows', () => {
+  assert.match(css, /\[data-testid="model-selector-effort-group-row"\]\[data-model-base="DeepSeek-V4-Pro"\] > span:first-child > \[data-icon\]:first-child/);
+  assert.equal(css.includes('[data-testid="model-selector-effort-group-row"][data-model-base="DeepSeek-V4-Pro Max"]'), false);
 });
 check('stylesheet fills the reserved row slot instead of adding a child', () => {
   assert.match(css, /\[data-testid="model-selector-item"\]\[data-model-label="DeepSeek-V4-Pro"\] > \[data-icon\]:first-child/);
