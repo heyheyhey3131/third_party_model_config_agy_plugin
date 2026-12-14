@@ -361,14 +361,37 @@ const SCHEMA_SINGLE_KEYWORDS = [
     'else',
     'contentSchema',
 ];
+// Cloud Code serializes google.ai.generativelanguage.v1beta.Type as an enum
+// number (STRING=1 ... OBJECT=6). OpenAI-compatible providers require the name.
+const GEMINI_SCHEMA_TYPES = {
+    1: 'string',
+    2: 'number',
+    3: 'integer',
+    4: 'boolean',
+    5: 'array',
+    6: 'object',
+    7: 'null',
+};
+function jsonSchemaType(type) {
+    if (typeof type === 'number' && Object.prototype.hasOwnProperty.call(GEMINI_SCHEMA_TYPES, type))
+        return GEMINI_SCHEMA_TYPES[type];
+    if (typeof type === 'string')
+        return type.toLowerCase();
+    return undefined;
+}
 function normalizeSchemaNode(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         return;
     const schema = value;
-    if (typeof schema.type === 'string')
-        schema.type = schema.type.toLowerCase();
+    if (schema.type === 0)
+        delete schema.type;
     else if (Array.isArray(schema.type)) {
-        schema.type = schema.type.map((type) => (typeof type === 'string' ? type.toLowerCase() : type));
+        schema.type = schema.type.map((type) => jsonSchemaType(type) ?? type);
+    }
+    else {
+        const normalized = jsonSchemaType(schema.type);
+        if (normalized !== undefined)
+            schema.type = normalized;
     }
     // Gemini's protobuf JSON can serialize these int64 bounds as decimal strings.
     // Do not silently round, truncate, or reinterpret malformed schema values.

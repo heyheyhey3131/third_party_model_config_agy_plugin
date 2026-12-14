@@ -110,6 +110,29 @@ function loadState(filename) {
  * Removed models retain their assignment so cached IDE selections never select a different model.
  * Native enum reservations survive offline catalog fallback; a newly observed native owner wins.
  */
+function identitiesFromAssignments(models, assignments) {
+    return models.map((model) => {
+        const index = assignments.get(model.name);
+        return {
+            name: model.name,
+            catalogId: (0, modelCatalog_1.catalogModelSlug)(model, models),
+            ...(index === undefined ? {} : { placeholderId: `MODEL_PLACEHOLDER_M${index}`, placeholderValue: index + 1000 }),
+        };
+    });
+}
+/** Last committed identities, without taking the cross-process lock. */
+function readCommittedIdentities(dataDirectory, models) {
+    const filename = path.join(dataDirectory, 'custom_model_identities.json');
+    let assignments = new Map();
+    try {
+        const state = loadState(filename);
+        assignments = new Map(Object.entries(state.assignments));
+    }
+    catch {
+        assignments = new Map();
+    }
+    return identitiesFromAssignments(models, assignments);
+}
 function allocateModelIdentities(dataDirectory, models, upstream) {
     fs.mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
     const lockfile = path.join(dataDirectory, 'custom_model_identities.lock');
@@ -136,9 +159,18 @@ function allocateModelIdentities(dataDirectory, models, upstream) {
             catch {
                 /* A live owner may not have written its PID yet; never steal its lock. */
             }
-            if (stoppedPid !== undefined)
-                throw new Error(`Native model identity lock remains from stopped process ${stoppedPid}. Close Antigravity and proxy processes, remove only ${lockfile}, then retry. Preserve custom_model_identities.json.`);
-            throw new Error('Native model identities are being updated by another process; retry after it finishes');
+            if (stoppedPid !== undefined) {
+                try {
+                    fs.unlinkSync(lockfile);
+                }
+                catch {
+                    throw new Error(`Native model identity lock remains from stopped process ${stoppedPid}. Close Antigravity and proxy processes, remove only ${lockfile}, then retry. Preserve custom_model_identities.json.`);
+                }
+                return allocateModelIdentities(dataDirectory, models, upstream);
+            }
+            // Desktop and the CLI proxy share this file. A busy lock must not hide
+            // custom models: read the last committed assignments instead of failing.
+            return readCommittedIdentities(dataDirectory, models);
         }
         throw error;
     }
@@ -210,13 +242,6 @@ function allocateLocked(dataDirectory, models, upstream) {
                 fs.unlinkSync(temporary);
         }
     }
-    return models.map((model) => {
-        const index = assignments.get(model.name);
-        return {
-            name: model.name,
-            catalogId: (0, modelCatalog_1.catalogModelSlug)(model, models),
-            ...(index === undefined ? {} : { placeholderId: `MODEL_PLACEHOLDER_M${index}`, placeholderValue: index + 1000 }),
-        };
-    });
+    return identitiesFromAssignments(models, assignments);
 }
 //# sourceMappingURL=modelIdentity.js.map

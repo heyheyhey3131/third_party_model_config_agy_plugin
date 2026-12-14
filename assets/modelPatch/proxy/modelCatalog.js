@@ -6,6 +6,10 @@ exports.catalogModelSlug = catalogModelSlug;
 exports.matchesModelSlug = matchesModelSlug;
 exports.catalogDisplayNames = catalogDisplayNames;
 exports.mergeCloudCodeCatalog = mergeCloudCodeCatalog;
+exports.resolveVariantSelection = resolveVariantSelection;
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const node_crypto_1 = require("node:crypto");
 const slugPart = (value) => value
     .replace(/^models\//, '')
@@ -91,7 +95,54 @@ function mergeCloudCodeCatalog(upstream, entries) {
         result.models = Object.fromEntries(entries.map((entry) => [entry.slug, { ...entry.mapEntry }]));
     if (!entries.length)
         return result;
-    const ids = [...new Set(entries.map((entry) => entry.slug))];
+    // The CLI picker shows a groupedModels row and also any bare models-map id.
+    // A bare slug has no thinking suffix, so it appears again as an effort-less
+    // twin of the group. Advertise only groupKey-suffix variants.
+    const grouped = result.groupedModels && typeof result.groupedModels === 'object' && !Array.isArray(result.groupedModels)
+        ? { ...result.groupedModels }
+        : {};
+    const variantIds = [];
+    if (!result.models || typeof result.models !== 'object' || Array.isArray(result.models))
+        result.models = {};
+    const thinkingValues = learnThinkingLevels(result.models);
+    const usedPlaceholders = collectPlaceholderIndexes(result.models);
+    const nextPlaceholder = placeholderAllocator(usedPlaceholders);
+    variantEnums.clear();
+    for (const entry of entries) {
+        const levels = cliThinkingLevels(entry);
+        grouped[entry.slug] = {
+            displayName: entry.mapEntry.displayName,
+            supportedThinkingLevels: levels.map(([suffix, label]) => ({
+                thinkingSuffix: suffix,
+                thinkingDisplayName: label,
+            })),
+            defaultThinkingSuffix: levels.find(([suffix]) => suffix === 'high')?.[0] || levels[0][0],
+        };
+        for (const key of ['models', 'availableModels', 'available_models']) {
+            const collection = result[key];
+            if (!collection || typeof collection !== 'object')
+                continue;
+            if (Array.isArray(collection))
+                result[key] = collection.filter((item) => item?.name !== entry.listEntry.name && item?.name !== `models/${entry.slug}`);
+            else
+                delete collection[entry.slug];
+        }
+        for (const [suffix, label] of levels) {
+            const variantId = `${entry.slug}-${suffix}`;
+            const placeholder = nextPlaceholder();
+            const thinkingLevel = thinkingValues[suffix];
+            result.models[variantId] = {
+                ...entry.mapEntry,
+                displayName: `${entry.mapEntry.displayName} (${label})`,
+                supportsThinking: true,
+                model: `MODEL_PLACEHOLDER_M${placeholder}`,
+                ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+            };
+            variantEnums.set(`MODEL_PLACEHOLDER_M${placeholder}`, { name: entry.modelName, level: suffix });
+            variantIds.push(variantId);
+        }
+    }
+    result.groupedModels = grouped;
     const sorts = Array.isArray(result.agentModelSorts) ? result.agentModelSorts : [];
     let attached = false;
     result.agentModelSorts = sorts.map((sort) => {
@@ -100,18 +151,88 @@ function mergeCloudCodeCatalog(upstream, entries) {
         return {
             ...sort,
             groups: sort.groups.map((group) => {
-                if (!group || typeof group !== 'object')
-                    return group;
-                const original = group;
-                if (!Array.isArray(original.modelIds))
+                if (!group || typeof group !== 'object' || !Array.isArray(group.modelIds))
                     return group;
                 attached = true;
-                return { ...original, modelIds: [...new Set([...original.modelIds, ...ids])] };
+                const bare = new Set(entries.map((entry) => entry.slug));
+                return {
+                    ...group,
+                    modelIds: [...new Set([
+                        ...group.modelIds.filter((id) => !bare.has(id)),
+                        ...variantIds,
+                    ])],
+                };
             }),
         };
     });
     if (!attached)
-        result.agentModelSorts.push({ displayName: 'Custom models', groups: [{ modelIds: ids }] });
+        result.agentModelSorts.push({ displayName: 'Custom models', groups: [{ modelIds: variantIds }] });
     return result;
+}
+const variantEnums = new Map();
+function resolveVariantSelection(selector) {
+    if (typeof selector !== 'string')
+        return undefined;
+    return variantEnums.get(selector) || variantEnums.get(selector.replace(/^models\//, ''));
+}
+const FALLBACK_THINKING_LEVEL = { low: 1, medium: 2, high: 3, xhigh: 100, max: 101 };
+function learnThinkingLevels(models) {
+    const levels = { ...FALLBACK_THINKING_LEVEL };
+    if (!models || typeof models !== 'object')
+        return levels;
+    for (const [id, entry] of Object.entries(models)) {
+        const suffix = id.match(/-(low|medium|high|xhigh|max)$/)?.[1];
+        if (suffix && Number.isInteger(entry?.thinkingLevel))
+            levels[suffix] = entry.thinkingLevel;
+    }
+    return levels;
+}
+function collectPlaceholderIndexes(models) {
+    const used = new Set();
+    if (models && typeof models === 'object') {
+        for (const entry of Object.values(models)) {
+            const match = /^MODEL_PLACEHOLDER_M(\d+)$/.exec(String(entry?.model || ''));
+            if (match)
+                used.add(Number(match[1]));
+        }
+    }
+    try {
+        const saved = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.gemini', 'antigravity', 'custom_model_identities.json'), 'utf8'));
+        for (const index of Object.values(saved.assignments || {})) {
+            if (Number.isInteger(index))
+                used.add(index);
+        }
+        for (const index of saved.reserved || []) {
+            if (Number.isInteger(index))
+                used.add(index);
+        }
+    }
+    catch {
+        /* A missing identity file only means there is nothing extra to reserve. */
+    }
+    return used;
+}
+function placeholderAllocator(used) {
+    let cursor = 0;
+    return () => {
+        while (cursor < 651 && used.has(cursor))
+            cursor++;
+        const index = cursor < 651 ? cursor : 650;
+        used.add(index);
+        cursor++;
+        return index;
+    };
+}
+const CLI_THINKING_LEVELS = [
+    ['low', 'Low'],
+    ['medium', 'Medium'],
+    ['high', 'High'],
+    ['xhigh', 'XHigh'],
+    ['max', 'Max'],
+];
+function cliThinkingLevels(entry) {
+    const allowed = new Set(Array.isArray(entry.thinkingLevels) ? entry.thinkingLevels : []);
+    const levels = CLI_THINKING_LEVELS.filter(([suffix]) => allowed.has(suffix));
+    return levels.length ? levels : [['high', 'High']];
 }
 //# sourceMappingURL=modelCatalog.js.map

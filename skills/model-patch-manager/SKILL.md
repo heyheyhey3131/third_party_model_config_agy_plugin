@@ -38,7 +38,10 @@ description: 管理 Antigravity 第三方模型补丁（modelPatch）：检查�
 （第二份会抢 `_ELECTRON_LOG_` IPC 导致主进程崩溃）。
 
 代理端口默认 50999；若安装目录存在 `antigravity-proxy.json` 则以其
-`requiredPort` 为准。
+`requiredPort` 为准。CLI 不打 `app.asar`，另用 `scripts/ensure-cli-proxy.cjs`
+在 `51099` 起同一份运行时，并通过 `CLOUD_CODE_URL=http://127.0.0.1:51099`
+接入。`bin/agy.cmd` 会先确保代理在听，再启动官方 `agy.exe`。不要把 CLI 指到
+桌面的 `50999`，避免和正在运行的 Antigravity 抢端口。
 
 ## 2. 状态检查（只读，随时可跑）
 

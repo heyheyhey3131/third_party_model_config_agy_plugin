@@ -204,6 +204,19 @@ async function boundedErrorBody(upstream) {
     }
     return Buffer.concat(chunks).toString('utf8').trim();
 }
+/** Log a bounded, redacted rejection. Do not persist the prompt or credentials. */
+function recordUpstreamRejection(model, payload, url, status, errorBody) {
+    try {
+        const redacted = String(errorBody || '')
+            .replace(/sk-[A-Za-z0-9_\-]+/g, '[key]')
+            .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+            .slice(0, 240);
+        require('electron-log').warn(`[Proxy] upstream ${status} ${url?.host || ''}${url?.pathname || ''} model=${model?.name} effort=${String(payload?.reasoning_effort)} body=${redacted}`);
+    }
+    catch {
+        /* Diagnostics must not replace the upstream status. */
+    }
+}
 /** Classify schema errors without returning provider text, credentials or echoed prompts. */
 function toolSchemaErrorHint(body) {
     let message = body;
@@ -566,6 +579,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             : undefined;
                         const retryAfter = decision?.retryAfterMs ?? (0, requestOptions_1.parseRetryAfter)(upstream.headers['retry-after']);
                         const hint = status === 400 || status === 422 ? toolSchemaErrorHint(errorBody) : '';
+                        if (status === 400 || status === 422)
+                            recordUpstreamRejection(model, payload, url, status, errorBody);
                         upstream.destroy();
                         throw new UpstreamError(`${cloudCode
                             ? decision && status === 403

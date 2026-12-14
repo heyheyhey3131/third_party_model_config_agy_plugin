@@ -135,7 +135,7 @@ function modelIdentities(models, upstream) {
         ]));
     }
     catch (error) {
-        electron_log_1.default.error('[Proxy] Native model identities unavailable; custom models remain accessible by their direct aliases:', error);
+        electron_log_1.default.error('[Proxy] Native model identities unavailable; custom models remain accessible by their direct aliases: ' + (error && error.message ? error.message : String(error)));
         return new Map(models.map((model) => [model.name, { name: model.name, catalogId: (0, modelCatalog_1.catalogModelSlug)(model, models) }]));
     }
 }
@@ -148,8 +148,21 @@ function matchCustomModel(models, ...selectors) {
         const exact = models.find((model) => model.name === selector);
         if (exact)
             return exact;
-        const named = models.find((model) => identities.get(model.name)?.catalogId === selector.replace(/^models\//, '') ||
-            (0, modelCatalog_1.localModelSlug)(model) === selector.replace(/^models\//, ''));
+        const variant = (0, modelCatalog_1.resolveVariantSelection)(selector);
+        if (variant) {
+            const variantModel = models.find((model) => model.name === variant.name);
+            if (variantModel)
+                return variant.level ? { ...variantModel, reasoningEffort: variant.level } : variantModel;
+        }
+        const named = models.find((model) => {
+            const catalogId = identities.get(model.name)?.catalogId;
+            const localId = (0, modelCatalog_1.localModelSlug)(model);
+            const bare = selector.replace(/^models\//, '').replace(/-(?:low|medium|high|xhigh|max|none|default)$/i, '');
+            return catalogId === selector.replace(/^models\//, '') ||
+                localId === selector.replace(/^models\//, '') ||
+                catalogId === bare ||
+                localId === bare;
+        });
         if (named)
             return named;
     }
@@ -181,6 +194,8 @@ function customCloudCodeCatalog(upstream = {}) {
         const capabilities = getAdvertisedModelCapabilities(model);
         return {
             slug,
+            modelName: model.name,
+            thinkingLevels: (0, reasoningLevels_1.levelsForModel)(model),
             mapEntry: {
                 displayName: labels.get(model.name),
                 ...capabilities,
@@ -485,7 +500,7 @@ function forwardCloudCodeCatalog(req, res, body, targetUrl) {
         });
     });
     // Install before headers arrive: an upstream that never sends headers still gets a bounded fallback.
-    googleReq.setTimeout(30000, () => {
+    googleReq.setTimeout(8000, () => {
         reply({}, 'timed out');
         googleReq.destroy();
     });
@@ -1374,11 +1389,16 @@ function handleRequest(req, res) {
                         ? (0, subagentModels_1.resolveConfiguredSubagentModel)(customModels, prepared.modelName)
                         : matchCustomModel(customModels, modelName, modelId);
                     if (matchedCustomModel) {
-                        electron_log_1.default.info(`[Proxy] Intercepting Cloud Code generation for custom model: ${modelName} => ${matchedCustomModel.displayName}`);
+                        const requested = [modelName, modelId].find((value) => typeof value === 'string') || '';
+                        const suffixLevel = requested.replace(/^models\//, '').match(/-(low|medium|high|xhigh|max)$/i)?.[1]?.toLowerCase();
+                        const routedModel = suffixLevel
+                            ? { ...matchedCustomModel, reasoningEffort: suffixLevel }
+                            : matchedCustomModel;
+                        electron_log_1.default.info(`[Proxy] Intercepting Cloud Code generation for custom model: ${modelName} => ${routedModel.displayName}`);
                         const isStream = req.url.includes('streamGenerateContent') || req.url.includes('alt=sse');
                         // Resolve fileData URIs then route to translator
                         resolveFileData(prepared.body, req.headers, res).then(() => {
-                            handleCustomModelRequest(res, matchedCustomModel, prepared.body, isStream, customModels);
+                            handleCustomModelRequest(res, routedModel, prepared.body, isStream, customModels);
                         });
                         return;
                     }

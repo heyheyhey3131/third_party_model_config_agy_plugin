@@ -41,6 +41,17 @@ language_server.exe
 自定义模型配置在 `~/.gemini/antigravity/custom_models.json`（API key 以
 `enc:` 机器绑定加密存储，建议通过设置界面的 UI 增删，不要手写 key）。
 
+## CLI
+
+`agy` 不走 Electron 补丁，但会读取 `CLOUD_CODE_URL`，并把模型目录和生成请求发到同一个 Cloud Code 代理。本插件用独立端口 `51099` 起一份不依赖桌面进程的代理（不占用桌面的 `50999`），再把 `agy` 指过去。原生 Gemini / Claude 仍走 Google 登录，已启用的自定义模型出现在同一份列表里。
+
+```bat
+bin\agy.cmd models
+bin\agy.cmd -p "Reply with ok" --model custom-deepseek-flash
+```
+
+`bin` 放在用户 PATH 的 `agy\bin` 之前后，直接输入 `agy` 就会走这份代理。OpenCode 的 antigravity-bridge 按绝对路径启动 `agy.exe`，需要在拉起子进程时自行设置 `CLOUD_CODE_URL=http://127.0.0.1:51099`，并先运行 `node scripts/ensure-cli-proxy.cjs --ensure`。
+
 ## 使用
 
 ```bat
@@ -88,6 +99,8 @@ apply 也会刷新 preload 的 `appendFile` 内容，避免插件运行时资产
 third-party-model-patch/
 ├── plugin.json                  # 插件清单（Customizations 页面可见）
 ├── README.md
+├── bin/
+│   └── agy.cmd                   # CLI 包装器：确保 51099 代理后启动官方 agy.exe
 ├── assets/
 │   ├── logo.svg
 │   ├── patches.json             # 锚点编辑定义（main.js / languageServer.js / preload.js）
@@ -100,7 +113,10 @@ third-party-model-patch/
 │   ├── test-thinking.mjs        # 自检：思考能力识别 + 档位映射 + reasoning_effort
 │   ├── test-model-icons.mjs     # 自检：品牌图标识别 + 目录元数据/CSS 装饰
 │   ├── test-response-attribution.mjs # 自检：每次回复/fallback 的实际模型归属
+│   ├── test-proxy-performance.mjs # 自检：回放、预算与真实 loopback SSE 传输
 │   ├── cleanup-effort-variants.mjs # 清理旧版按档位复制的重复模型条目
+│   ├── ensure-cli-proxy.cjs     # CLI：确保独立代理在 51099 监听
+│   ├── stubs/                  # CLI 代理所需的 electron / electron-log 桩
 │   ├── patch-guardian.cjs       # 常驻守护：更新后自动重打两个补丁（开机自启）
 │   ├── activate-patch.ps1
 │   └── activate-patch.bat
@@ -115,6 +131,7 @@ node scripts\test-forwarder.mjs
 node scripts\test-thinking.mjs
 node scripts\test-model-icons.mjs
 node scripts\test-response-attribution.mjs
+node scripts\test-proxy-performance.mjs
 ```
 
 ## 模型图标
